@@ -1,0 +1,14 @@
+pre-commit:
+  parallel: true
+  commands:
+    security-check:
+      run: node tools/security_check.mjs {staged_files}
+    biome-check:
+      glob: "*.{js,ts,cjs,mjs,jsx,tsx,json,md}"
+      run: ./node_modules/.bin/biome check --no-errors-on-unmatched {staged_files}
+    typecheck:
+      run: |
+        ./node_modules/.bin/tsc -p packages/shared/tsconfig.json
+        for cfg in packages/*/tsconfig.json apps/*/tsconfig.json; do
+          [ -f "$cfg" ] && ./node_modules/.bin/tsc -p "$cfg" --noEmit
+        done

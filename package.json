@@ -1,0 +1,29 @@
+{
+  "name": "tab-swarm",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "security:check": "node tools/security_check.mjs",
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "pretypecheck": "pnpm --filter @tab-swarm/shared build",
+    "typecheck": "pnpm -r typecheck",
+    "pretest": "pnpm --filter @tab-swarm/shared build",
+    "test": "vitest run",
+    "build": "pnpm -r build",
+    "dev:server": "pnpm --filter @tab-swarm/signaling-server dev",
+    "prepare": "lefthook install || true"
+  },
+  "engines": {
+    "node": ">=24.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.8",
+    "@types/node": "^26.0.0",
+    "lefthook": "^2.1.4",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0"
+  }
+}

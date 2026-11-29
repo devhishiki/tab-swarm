@@ -1,0 +1,18 @@
+name: Feature / Enhancement Proposal
+description: Suggest an improvement aligned with tab-swarm's zero-trust architecture
+title: "[Feature]: "
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Problem & Proposal
+      description: Describe the use case and proposed behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security & Privacy Considerations
+      description: Does this affect MV3 permissions, Origin Lock, input allowlisting, JWT/RBAC, or logging?
+    validations:
+      required: true

@@ -1,0 +1,14 @@
+{
+  "name": "@tab-swarm/signaling-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "dev": "node src/index.ts"
+  },
+  "dependencies": {
+    "@tab-swarm/shared": "workspace:*"
+  }
+}

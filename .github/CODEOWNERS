@@ -1,0 +1,13 @@
+# Security-critical configuration, CI workflows, specs, and MV3 manifest files
+# always require repository owner (@devhishiki) review.
+/.github/                   @devhishiki
+/tools/                     @devhishiki
+/.agents/                   @devhishiki
+/spec/                      @devhishiki
+/AGENTS.md                  @devhishiki
+/SECURITY.md                @devhishiki
+/Makefile                   @devhishiki
+/lefthook.yml               @devhishiki
+/package.json               @devhishiki
+/pnpm-workspace.yaml        @devhishiki
+**/manifest.json            @devhishiki

@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+.agents/swarm/.sweep_last
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.DS_Store
+.pnpm-store/
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+backlog.md
