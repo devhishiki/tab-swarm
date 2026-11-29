@@ -58,10 +58,12 @@ def parse(path):
             sys.exit(
                 f"{path}: issue #{issue['number']} is out of order (expected #{i})"
             )
-        body = "\n".join(issue["body"]).strip()
-        if issue["blocked_by"]:
-            body += "\n\nBlocked by: " + ", ".join(f"#{n}" for n in issue["blocked_by"])
-        issue["body"] = body
+        for dep in issue["blocked_by"]:
+            if dep >= i or dep < 1:
+                sys.exit(
+                    f"{path}: issue #{i} blocked_by #{dep} must reference an earlier issue (1..{i - 1})"
+                )
+        issue["raw_body"] = "\n".join(issue["body"]).strip()
     return issues
 
 
@@ -103,29 +105,28 @@ def main():
             a.repo,
         )
     )
-    prs = json.loads(
-        gh(["pr", "list", "--state", "all", "--limit", "1", "--json", "number"], a.repo)
-    )
-    if existing or prs:
+    if existing:
         sys.exit(
-            "this repository already has issues or pull requests; seed a fresh repository so the numbers match"
+            "this repository already has issues; refusing to double-seed backlog"
         )
-    for l in labels:
+    for l in sorted(set(labels) | {"swarm-approved", "ux-found", "regression"}):
         gh(
             ["label", "create", l, "--force", "--color", COLORS.get(l, "EDEDED")],
             a.repo,
         )
+    id_map = {}
     for i in issues:
+        body = i["raw_body"]
+        if i["blocked_by"]:
+            mapped = [f"#{id_map[n]}" for n in i["blocked_by"]]
+            body += "\n\nBlocked by: " + ", ".join(mapped)
         args = ["issue", "create", "--title", i["title"], "--body-file", "-"]
         for l in i["labels"]:
             args += ["--label", l]
-        url = gh(args, a.repo, input=i["body"]).strip()
+        url = gh(args, a.repo, input=body).strip()
         got = int(url.rstrip("/").rsplit("/", 1)[-1])
-        if got != i["number"]:
-            sys.exit(
-                f"filed {url} as #{got}, expected #{i['number']}: stop and check the repository"
-            )
-        print(f"#{got} {i['title']}")
+        id_map[i["number"]] = got
+        print(f"#{got} (backlog #{i['number']}) {i['title']}")
         time.sleep(1.5)
 
 
