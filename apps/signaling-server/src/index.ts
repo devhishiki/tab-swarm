@@ -1,5 +1,9 @@
-import { PROTOCOL_VERSION } from "@tab-swarm/shared";
-
-export function getHealthStatus(): { status: string; version: string } {
-  return { status: "ok", version: PROTOCOL_VERSION };
-}
+export * from "./app.js";
+export * from "./auth.js";
+export * from "./config.js";
+export * from "./origins.js";
+export * from "./rate-limit.js";
+export * from "./repository.js";
+export * from "./room-service.js";
+export * from "./socket.js";
+export * from "./turn.js";
