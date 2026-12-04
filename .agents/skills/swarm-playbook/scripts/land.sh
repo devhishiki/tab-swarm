@@ -7,7 +7,8 @@
 #    full check runs again after the push anyway.
 # 2. Inside the lock: fetch, rebase again, run only the quick check (VERIFY_FAST, default
 #    `make verify-fast`) and push to main. LOCK_IN/LOCK_OUT lines time how long it was held.
-#    The lock is one file per remote on this machine (MERGE_LOCK overrides it), so every
+#    The lock is taken with flock, or with python3's fcntl.flock where flock is missing
+#    (macOS): see lock.sh. It is one file per remote on this machine (MERGE_LOCK overrides it), so every
 #    working copy of the repository, shared or cloned, waits for the same lock. If that
 #    rebase conflicts (main moved while step 1 ran), the rebase is aborted, the lock is
 #    released at once, and land.sh exits 4: resolve outside the lock and retry with --fast.
@@ -22,6 +23,8 @@
 #   git fetch origin && git rebase origin/main   # resolve, keeping both sides' changes
 #   land.sh N --fast
 set -uo pipefail
+# shellcheck source=lock.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lock.sh"
 n=$1
 fast=${2:-}
 VERIFY=${VERIFY:-make verify}
@@ -45,20 +48,23 @@ if [ "$fast" != "--fast" ]; then
 fi
 
 exec 9>"$lock"
-if ! flock -w "$LOCK_WAIT" 9; then
-  echo "merge lock not free within ${LOCK_WAIT}s: run land.sh again"; exit 2
-fi
+lock_acquire "$LOCK_WAIT"
+case $? in
+  0) ;;
+  1) echo "merge lock not free within ${LOCK_WAIT}s: run land.sh again"; exit 2 ;;
+  *) echo "cannot take the merge lock (nothing pushed)"; exit 1 ;;
+esac
 echo "LOCK_IN $(date +%s)"
 git fetch -q origin
 if ! git rebase -q origin/main; then
   echo "LOCK_OUT $(date +%s)"
-  flock -u 9
+  lock_release
   conflict "main moved while the full check ran"
 fi
 $VERIFY_FAST && git push -q origin HEAD:main
 r=$?
 echo "LOCK_OUT $(date +%s)"
-flock -u 9
+lock_release
 if [ $r -ne 0 ]; then
   echo "landing issue-$n failed inside the lock (nothing pushed): fix it and run again"; exit 1
 fi
