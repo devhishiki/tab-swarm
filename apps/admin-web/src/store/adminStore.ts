@@ -107,6 +107,14 @@ export function createAdminStore(deps: AdminStoreDeps = {}) {
   const apiClientFactory = deps.createApiClient ?? createAdminApiClient;
 
   let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  let authAttemptId = 0;
+  let inFlightExchange: {
+    attemptId: number;
+    state: string;
+    code: string;
+    promise: Promise<void>;
+  } | null = null;
+  let completedExchange: { state: string; code: string } | null = null;
 
   function clearExpiryTimer(): void {
     if (expiryTimer !== null) {
@@ -181,6 +189,9 @@ export function createAdminStore(deps: AdminStoreDeps = {}) {
       },
 
       beginLogin: async () => {
+        authAttemptId += 1;
+        inFlightExchange = null;
+        completedExchange = null;
         set({ authError: null });
         try {
           const pkce = await pkceFactory();
@@ -225,6 +236,29 @@ export function createAdminStore(deps: AdminStoreDeps = {}) {
       },
 
       completeLoginCallback: async (payload) => {
+        if (
+          !payload.error &&
+          payload.state &&
+          payload.code &&
+          inFlightExchange &&
+          inFlightExchange.state === payload.state &&
+          inFlightExchange.code === payload.code
+        ) {
+          return inFlightExchange.promise;
+        }
+
+        if (
+          !payload.error &&
+          payload.state &&
+          payload.code &&
+          completedExchange &&
+          completedExchange.state === payload.state &&
+          completedExchange.code === payload.code &&
+          get().authStatus === "authenticated"
+        ) {
+          return;
+        }
+
         const pending = get().pendingAuth;
 
         if (payload.error) {
@@ -263,46 +297,86 @@ export function createAdminStore(deps: AdminStoreDeps = {}) {
           return;
         }
 
-        try {
-          const tokens = await exchangeAuthorizationCode(
-            config.oidc,
-            {
-              code: payload.code,
-              codeVerifier: pending.codeVerifier,
-            },
-            fetchImpl,
-          );
+        // Consume pendingAuth before awaiting so duplicate callbacks cannot
+        // fire a second token exchange with the single-use authorization code.
+        const attemptId = authAttemptId;
+        const code = payload.code;
+        const state = payload.state;
+        set({ pendingAuth: null });
 
-          const validatedUser = parseAndValidateIdToken(tokens.idToken, {
-            expectedNonce: pending.nonce,
-            expectedIssuer: config.oidc.issuer,
-            expectedAudience: config.oidc.clientId,
-            expectedHostedDomain: config.oidc.hostedDomain,
-            allowedAlgs: config.oidc.allowedAlgs,
-            nowMs: nowMs(),
-          });
+        let finished = false;
+        const exchangePromise = (async () => {
+          try {
+            const tokens = await exchangeAuthorizationCode(
+              config.oidc,
+              {
+                code,
+                codeVerifier: pending.codeVerifier,
+              },
+              fetchImpl,
+            );
 
-          set({
-            authStatus: "authenticated",
-            token: tokens.idToken,
-            user: validatedUser,
-            pendingAuth: null,
-            authError: null,
-          });
-          scheduleExpiry(validatedUser.expiresAtMs);
-        } catch (err) {
-          clearExpiryTimer();
-          set({
-            authStatus: "error",
-            token: null,
-            user: null,
-            pendingAuth: null,
-            authError: getErrorMessage(err, "OIDC authentication failed."),
-          });
+            if (authAttemptId !== attemptId) {
+              return;
+            }
+
+            const validatedUser = parseAndValidateIdToken(tokens.idToken, {
+              expectedNonce: pending.nonce,
+              expectedIssuer: config.oidc.issuer,
+              expectedAudience: config.oidc.clientId,
+              expectedHostedDomain: config.oidc.hostedDomain,
+              allowedAlgs: config.oidc.allowedAlgs,
+              nowMs: nowMs(),
+            });
+
+            if (authAttemptId !== attemptId) {
+              return;
+            }
+
+            completedExchange = { state, code };
+            set({
+              authStatus: "authenticated",
+              token: tokens.idToken,
+              user: validatedUser,
+              pendingAuth: null,
+              authError: null,
+            });
+            scheduleExpiry(validatedUser.expiresAtMs);
+          } catch (err) {
+            if (authAttemptId !== attemptId) {
+              return;
+            }
+            clearExpiryTimer();
+            set({
+              authStatus: "error",
+              token: null,
+              user: null,
+              pendingAuth: null,
+              authError: getErrorMessage(err, "OIDC authentication failed."),
+            });
+          } finally {
+            finished = true;
+            if (inFlightExchange?.attemptId === attemptId) {
+              inFlightExchange = null;
+            }
+          }
+        })();
+
+        if (!finished) {
+          inFlightExchange = {
+            attemptId,
+            state,
+            code,
+            promise: exchangePromise,
+          };
         }
+        return exchangePromise;
       },
 
       signOut: (reason?: string) => {
+        authAttemptId += 1;
+        inFlightExchange = null;
+        completedExchange = null;
         clearExpiryTimer();
         set({
           authStatus: reason ? "error" : "signed-out",

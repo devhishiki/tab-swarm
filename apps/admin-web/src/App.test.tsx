@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+
 import {
   cleanup,
   fireEvent,
@@ -6,6 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.js";
 import { OIDC_CALLBACK_MESSAGE_TYPE } from "./auth/oidc.js";
@@ -234,5 +236,151 @@ describe("Admin Web App", () => {
     await waitFor(() => {
       expect(screen.queryByText("pair@example.com")).toBeNull();
     });
+  });
+
+  it("relays popup OIDC callback only once under React StrictMode", async () => {
+    const postMessageSpy = vi.fn();
+    const closeSpy = vi.fn();
+    const originalOpenerDescriptor = Object.getOwnPropertyDescriptor(
+      window,
+      "opener",
+    );
+    const originalClose = window.close;
+
+    window.history.replaceState(
+      {},
+      "",
+      "/?code=popup-code-1&state=popup-state-1",
+    );
+    Object.defineProperty(window, "opener", {
+      configurable: true,
+      value: { postMessage: postMessageSpy },
+    });
+    window.close = closeSpy;
+
+    try {
+      const store = createAdminStore({ config: configuredEnv });
+      render(
+        <StrictMode>
+          <App store={store} />
+        </StrictMode>,
+      );
+
+      await waitFor(() => {
+        expect(postMessageSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        {
+          type: OIDC_CALLBACK_MESSAGE_TYPE,
+          code: "popup-code-1",
+          state: "popup-state-1",
+        },
+        window.location.origin,
+      );
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(window.location.search).toBe("");
+    } finally {
+      window.close = originalClose;
+      if (originalOpenerDescriptor) {
+        Object.defineProperty(window, "opener", originalOpenerDescriptor);
+      } else {
+        delete (window as { opener?: unknown }).opener;
+      }
+      window.history.replaceState({}, "", "/");
+    }
+  });
+
+  it("handles same-window and duplicate OIDC callbacks under StrictMode with a single token exchange", async () => {
+    const now = Date.now();
+    let openedUrl = "";
+    const usedCodes = new Set<string>();
+    let tokenCalls = 0;
+
+    const fakeFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === configuredEnv.oidc.tokenEndpoint) {
+        tokenCalls += 1;
+        if (usedCodes.has("single-use-code")) {
+          return new Response(JSON.stringify({ error: "invalid_grant" }), {
+            status: 400,
+          });
+        }
+        usedCodes.add("single-use-code");
+        const parsedAuth = new URL(openedUrl);
+        const nonce = parsedAuth.searchParams.get("nonce");
+        return new Response(
+          JSON.stringify({
+            id_token: makeFakeJwt({
+              email: "admin@example.com",
+              email_verified: true,
+              exp: Math.floor(now / 1000) + 3600,
+              nonce,
+              iss: configuredEnv.oidc.issuer,
+              aud: configuredEnv.oidc.clientId,
+              hd: configuredEnv.oidc.hostedDomain,
+              role: "admin",
+            }),
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/rooms")) {
+        return new Response(JSON.stringify({ rooms: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/allowlist")) {
+        return new Response(JSON.stringify({ allowlist: [] }), { status: 200 });
+      }
+      return new Response(null, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const store = createAdminStore({
+      config: configuredEnv,
+      fetchImpl: fakeFetch,
+      nowMs: () => now,
+      openAuthPopup: (url) => {
+        openedUrl = url;
+        return {} as Window;
+      },
+    });
+
+    await store.getState().beginLogin();
+    const state = new URL(openedUrl).searchParams.get("state") ?? "";
+    window.history.replaceState(
+      {},
+      "",
+      `/?code=single-use-code&state=${encodeURIComponent(state)}`,
+    );
+
+    try {
+      render(
+        <StrictMode>
+          <App store={store} />
+        </StrictMode>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("admin@example.com")).toBeTruthy();
+      });
+
+      // Even if a duplicate MessageEvent arrives with the same code/state, no second exchange runs.
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: window.location.origin,
+          data: {
+            type: OIDC_CALLBACK_MESSAGE_TYPE,
+            code: "single-use-code",
+            state,
+          },
+        }),
+      );
+
+      await waitFor(() => {
+        expect(store.getState().authStatus).toBe("authenticated");
+      });
+      expect(tokenCalls).toBe(1);
+      expect(screen.queryByText(/invalid_grant/)).toBeNull();
+    } finally {
+      window.history.replaceState({}, "", "/");
+    }
   });
 });

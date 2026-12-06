@@ -38,13 +38,19 @@ export function App({ store = defaultAdminStore }: AppProps) {
     store,
   );
   const [isPopupRelay, setIsPopupRelay] = useState(false);
+  const handledCallbackRef = useRef(false);
   const loadedForAuthRef = useRef(false);
 
   useEffect(() => {
+    if (handledCallbackRef.current) {
+      return;
+    }
     const callback = parseOidcCallbackSearch(window.location.search);
     if (!callback.hasCallbackParams) {
       return;
     }
+    handledCallbackRef.current = true;
+    window.history.replaceState({}, document.title, window.location.pathname);
 
     if (window.opener && window.opener !== window) {
       setIsPopupRelay(true);
@@ -62,7 +68,6 @@ export function App({ store = defaultAdminStore }: AppProps) {
       return;
     }
 
-    window.history.replaceState({}, document.title, window.location.pathname);
     void completeLoginCallback(callback);
   }, [completeLoginCallback]);
 

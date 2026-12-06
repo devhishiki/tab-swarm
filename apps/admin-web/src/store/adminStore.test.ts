@@ -228,4 +228,69 @@ describe("createAdminStore", () => {
     await store.getState().removeAllowlistEmail("guest@example.com");
     expect(store.getState().allowlist).toEqual([]);
   });
+
+  it("deduplicates concurrent and repeated completeLoginCallback calls for a single-use authorization code", async () => {
+    const now = 1_700_000_000_000;
+    let openedUrl = "";
+    const consumedCodes = new Set<string>();
+    let tokenRequestCount = 0;
+
+    const fakeFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === testConfig.oidc.tokenEndpoint) {
+          tokenRequestCount += 1;
+          const params = new URLSearchParams(String(init?.body ?? ""));
+          const code = params.get("code") ?? "";
+          if (consumedCodes.has(code)) {
+            return new Response(JSON.stringify({ error: "invalid_grant" }), {
+              status: 400,
+            });
+          }
+          consumedCodes.add(code);
+          const nonce = new URL(openedUrl).searchParams.get("nonce");
+          const idToken = makeFakeJwt({
+            email: "admin@example.com",
+            email_verified: true,
+            exp: Math.floor(now / 1000) + 300,
+            nonce,
+            iss: testConfig.oidc.issuer,
+            aud: testConfig.oidc.clientId,
+            hd: testConfig.oidc.hostedDomain,
+            role: "admin",
+          });
+          return new Response(JSON.stringify({ id_token: idToken }), {
+            status: 200,
+          });
+        }
+        return new Response(null, { status: 404 });
+      },
+    ) as unknown as typeof fetch;
+
+    const store = createAdminStore({
+      config: testConfig,
+      fetchImpl: fakeFetch,
+      nowMs: () => now,
+      openAuthPopup: (url) => {
+        openedUrl = url;
+        return {} as Window;
+      },
+    });
+
+    await store.getState().beginLogin();
+    const state = new URL(openedUrl).searchParams.get("state") ?? "";
+
+    await Promise.all([
+      store.getState().completeLoginCallback({ code: "one-time-code", state }),
+      store.getState().completeLoginCallback({ code: "one-time-code", state }),
+    ]);
+    await store
+      .getState()
+      .completeLoginCallback({ code: "one-time-code", state });
+
+    expect(tokenRequestCount).toBe(1);
+    expect(store.getState().authStatus).toBe("authenticated");
+    expect(store.getState().authError).toBeNull();
+    expect(store.getState().user?.email).toBe("admin@example.com");
+  });
 });
