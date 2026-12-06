@@ -28,10 +28,18 @@ import datetime
 import json
 import pathlib
 import re
-import subprocess
+import sys
 import time
 
 REPO = pathlib.Path(WORKSPACES[0] if WORKSPACES else ".").resolve()
+SCRIPTS_DIR = (
+    pathlib.Path(__file__).resolve().parent
+    if "__file__" in globals()
+    else REPO / ".agents/skills/swarm-playbook/scripts"
+)
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+import gh_rest
 CONFIG = REPO / ".agents/swarm/sweep.md"
 STATE = REPO / ".agents/swarm/.sweep_last"
 AGENTS = int(args.get("agents", 10))
@@ -68,12 +76,7 @@ def read_config():
 
 
 def gh_json(*a):
-    r = subprocess.run(
-        ("gh",) + a, capture_output=True, text=True, timeout=120, cwd=REPO
-    )
-    if r.returncode:
-        raise RuntimeError(f"gh {' '.join(a[:3])}: {r.stderr.strip()[:200]}")
-    return json.loads(r.stdout or "[]")
+    return gh_rest.gh_json(*a, cwd=REPO)
 
 
 def created(i):
@@ -87,22 +90,9 @@ def created(i):
 
 def queue():
     """(ready issues, open seed issues) restricted to trusted collaborator issues."""
-    r = subprocess.run(
-        ("gh", "api", "--paginate", "repos/{owner}/{repo}/issues?state=open&per_page=100"),
-        capture_output=True,
-        text=True,
-        timeout=120,
-        cwd=REPO,
+    issues = gh_rest.gh_json(
+        "api", "--paginate", "repos/{owner}/{repo}/issues?state=open&per_page=100", cwd=REPO
     )
-    if r.returncode:
-        raise RuntimeError(f"gh api issues: {r.stderr.strip()[:200]}")
-    raw, issues, dec, idx = r.stdout.strip(), [], json.JSONDecoder(), 0
-    while idx < len(raw):
-        obj, idx = dec.raw_decode(raw, idx)
-        if isinstance(obj, list):
-            issues.extend(obj)
-        while idx < len(raw) and raw[idx].isspace():
-            idx += 1
     trusted_assoc = {"OWNER", "MEMBER", "COLLABORATOR"}
     required_labels = {"P0", "P1", "P2", "owner-request", "regression", "ux-found"}
     issues = [

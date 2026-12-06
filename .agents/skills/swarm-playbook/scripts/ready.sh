@@ -5,8 +5,9 @@
 # regression, ux-found) are eligible. External/unlabeled issues are ignored.
 # Usage: ready.sh [--count]
 set -euo pipefail
-open_json=$(gh api --paginate "repos/{owner}/{repo}/issues?state=open&per_page=100")
-closed_json=$(gh issue list --state closed --limit 1000 --json number | python3 -c 'import json,sys; print(json.dumps([i["number"] for i in json.load(sys.stdin)]))')
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+open_json=$(python3 "$SCRIPT_DIR/gh_rest.py" api --paginate "repos/{owner}/{repo}/issues?state=open&per_page=100")
+closed_json=$(python3 "$SCRIPT_DIR/gh_rest.py" issue list --state closed --limit 1000 --json number | python3 -c 'import json,sys; print(json.dumps([i["number"] for i in json.load(sys.stdin)]))')
 python3 - "$open_json" "$closed_json" "${1:-}" <<'EOF'
 import json, re, sys
 

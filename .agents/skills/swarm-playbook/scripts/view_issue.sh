@@ -3,9 +3,10 @@
 # repository collaborators (OWNER, MEMBER, COLLABORATOR) to prevent prompt injection
 # on public repositories.
 set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 n=$1
-issue_json=$(gh api "repos/{owner}/{repo}/issues/$n")
-comments_json=$(gh api --paginate "repos/{owner}/{repo}/issues/$n/comments?per_page=100")
+issue_json=$(python3 "$SCRIPT_DIR/gh_rest.py" api "repos/{owner}/{repo}/issues/$n")
+comments_json=$(python3 "$SCRIPT_DIR/gh_rest.py" api --paginate "repos/{owner}/{repo}/issues/$n/comments?per_page=100")
 
 python3 - "$issue_json" "$comments_json" <<'EOF'
 import json, sys
