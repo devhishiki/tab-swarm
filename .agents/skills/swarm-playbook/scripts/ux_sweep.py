@@ -143,18 +143,21 @@ def filed_last_hour():
 
 
 def prompt(how, group, cap, tag, since, real):
+    gh_cli = f"python3 {REPO}/.agents/skills/swarm-playbook/scripts/gh_rest.py"
     fresh = (
         f"Test the latest main, not whatever this directory has checked out: make a working copy of your own "
-        f"(`git fetch origin && git worktree add --detach /tmp/{tag} origin/main`, then work in /tmp/{tag}) "
+        f"(`git fetch origin && git worktree add --detach /tmp/{tag} origin/main`, then work in `/tmp/{tag}` "
+        f'and run `PATH="/opt/homebrew/bin:$PATH" pnpm install --frozen-lockfile --prefer-offline` inside `/tmp/{tag}`) '
         f"and run the project from there, unless \"How to test\" names a deployment of main to use instead. "
         f"Say in each issue and comment which commit you tested (`git rev-parse --short HEAD`). "
         f"When you finish, remove the working copy (`git worktree remove --force /tmp/{tag}`). "
     )
     retest = (
         f"First, re-test the issues closed since {since} UTC that belong to this group "
-        f'(`gh issue list --state closed --search "closed:>={since}"`, then `{REPO}/.agents/skills/swarm-playbook/scripts/view_issue.sh N` — never raw `gh issue view --comments`): '
+        f'(`{gh_cli} issue list --state closed --search "closed:>={since}" --json number,title,url`, '
+        f'then `{REPO}/.agents/skills/swarm-playbook/scripts/view_issue.sh N` — never raw `gh issue view --comments`): '
         "repeat each one's steps on the project built from the latest main and reopen any that still fail "
-        '(`gh issue reopen N --comment "..."`), saying what you did and saw. '
+        f'(`{gh_cli} issue reopen N --comment "..."`), saying what you did and saw. '
     )
     live = (
         "Real-service checks: these requests go through a non-deterministic service (a model or a live API) "
@@ -174,7 +177,7 @@ How to test this app:
 {fresh}
 
 {retest}
-{live}File each user-visible problem against the spec as one GitHub issue labeled `ux-found` and `P2` (`P1` only when a core task of the spec fails; at most 2 P1 from you). Something that worked before and a recent merge broke is labeled `regression` and `P1` instead, naming the commit if you can tell. Write behavior only: what you did, what you expected (cite the spec), what you saw, and the evidence (a screenshot path, the command and its output, or the request and the response); no guesses about the cause, no code. End every issue body with the line `Found by: {tag}`. Search first (`gh issue list --state all --search "<words>"`) and never file a duplicate. File at most {cap} issues. Do not change code. You have about {SECONDS // 60} minutes: file each problem as soon as you have confirmed it, stop any background process you started, and call `finish` before the time is up with {{"filed": [<issue numbers>], "summary": "<one line>"}}."""
+{live}File each user-visible problem against the spec as one GitHub issue (`{gh_cli} issue create --title "..." --body "..." --label ux-found --label P2`) labeled `ux-found` and `P2` (`P1` only when a core task of the spec fails; at most 2 P1 from you). Something that worked before and a recent merge broke is labeled `regression` and `P1` instead, naming the commit if you can tell. Write behavior only: what you did, what you expected (cite the spec), what you saw, and the evidence (a screenshot path, the command and its output, or the request and the response); no guesses about the cause, no code. End every issue body with the line `Found by: {tag}`. Search first (`{gh_cli} issue list --state all --search "<words>" --json number,title,state`) and never file a duplicate. File at most {cap} issues. Do not change code. You have about {SECONDS // 60} minutes: file each problem as soon as you have confirmed it, stop any background process you started, and call `finish` before the time is up with {{"filed": [<issue numbers>], "summary": "<one line>"}}."""
 
 
 async def one(job):

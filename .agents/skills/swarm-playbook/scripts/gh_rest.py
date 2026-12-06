@@ -258,6 +258,8 @@ class GitHubRestClient:
             while next_url is not None and len(collected) < limit:
                 _, page, link = self.request_raw("GET", next_url)
                 for item in (page or {}).get("items", []):
+                    if "pull_request" in item:
+                        continue
                     collected.append(item)
                     if len(collected) >= limit:
                         break
@@ -323,10 +325,48 @@ class GitHubRestClient:
             if "(404)" not in str(exc):
                 raise
 
-    def issue_view(self, issue_number: int, *, fields: Sequence[str]) -> dict[str, Any]:
+    def issue_view(
+        self, issue_number: int, *, fields: Sequence[str] | None = None
+    ) -> dict[str, Any]:
         owner, repo = self.owner_repo()
         _, data, _ = self.request_raw("GET", f"repos/{owner}/{repo}/issues/{issue_number}")
+        if not fields:
+            return data
         return _project_issue_fields(data, fields)
+
+    def issue_create(
+        self,
+        *,
+        title: str,
+        body: str = "",
+        labels: Sequence[str] = (),
+    ) -> str:
+        owner, repo = self.owner_repo()
+        payload: dict[str, Any] = {"title": title, "body": body}
+        clean_labels = [lbl.strip() for lbl in labels if lbl.strip()]
+        if clean_labels:
+            payload["labels"] = clean_labels
+        _, data, _ = self.request_raw(
+            "POST",
+            f"repos/{owner}/{repo}/issues",
+            body=payload,
+        )
+        return str((data or {}).get("html_url") or "")
+
+    def issue_reopen(self, issue_number: int, *, comment: str | None = None) -> str:
+        owner, repo = self.owner_repo()
+        _, data, _ = self.request_raw(
+            "PATCH",
+            f"repos/{owner}/{repo}/issues/{issue_number}",
+            body={"state": "open"},
+        )
+        if comment:
+            self.request_raw(
+                "POST",
+                f"repos/{owner}/{repo}/issues/{issue_number}/comments",
+                body={"body": comment},
+            )
+        return str((data or {}).get("html_url") or "")
 
 
 def _project_issue_fields(issue: dict[str, Any], fields: Sequence[str]) -> dict[str, Any]:
@@ -338,6 +378,8 @@ def _project_issue_fields(issue: dict[str, Any], fields: Sequence[str]) -> dict[
             out["updatedAt"] = issue.get("updatedAt") or issue.get("updated_at")
         elif field == "closedAt":
             out["closedAt"] = issue.get("closedAt") or issue.get("closed_at")
+        elif field == "url":
+            out["url"] = issue.get("html_url") or issue.get("url")
         else:
             out[field] = issue.get(field)
     return out
@@ -404,6 +446,51 @@ def _parse_gh_command(args: Sequence[str]) -> tuple[str, dict[str, Any]]:
                 else:
                     raise GhFallbackError(f"Unsupported gh issue view option: {arg}")
             return "issue_view", {"number": num, "fields": fields}
+        if sub == "create":
+            title: str | None = None
+            body = ""
+            labels: list[str] = []
+            it = iter(args[2:])
+            try:
+                for arg in it:
+                    if arg in ("--title", "-t"):
+                        title = next(it)
+                    elif arg in ("--body", "-b"):
+                        body = next(it)
+                    elif arg in ("--label", "-l"):
+                        raw_labels = next(it)
+                        labels.extend(
+                            part.strip()
+                            for part in raw_labels.split(",")
+                            if part.strip()
+                        )
+                    else:
+                        raise GhFallbackError(
+                            f"Unsupported gh issue create option: {arg}"
+                        )
+            except StopIteration:
+                raise GhFallbackError("Missing value for gh issue create option") from None
+            if not title:
+                raise GhFallbackError("gh issue create requires --title")
+            return "issue_create", {"title": title, "body": body, "labels": labels}
+        if sub == "reopen" and len(args) >= 3:
+            try:
+                num = int(args[2])
+            except ValueError:
+                raise GhFallbackError(f"Invalid issue number: {args[2]}") from None
+            comment: str | None = None
+            it = iter(args[3:])
+            try:
+                for arg in it:
+                    if arg in ("--comment", "-c"):
+                        comment = next(it)
+                    else:
+                        raise GhFallbackError(
+                            f"Unsupported gh issue reopen option: {arg}"
+                        )
+            except StopIteration:
+                raise GhFallbackError("Missing value for gh issue reopen option") from None
+            return "issue_reopen", {"number": num, "comment": comment}
         if sub == "edit" and len(args) >= 3:
             num = int(args[2])
             add_labels: list[str] = []
@@ -465,6 +552,14 @@ def run_gh_or_fallback(
         return json.dumps(client.list_issues(**params))
     if op == "issue_view":
         return json.dumps(client.issue_view(params["number"], fields=params["fields"]))
+    if op == "issue_create":
+        return client.issue_create(
+            title=params["title"],
+            body=params["body"],
+            labels=params["labels"],
+        )
+    if op == "issue_reopen":
+        return client.issue_reopen(params["number"], comment=params["comment"])
     if op == "issue_edit":
         for label in params["add_labels"]:
             client.issue_add_label(params["number"], label)
