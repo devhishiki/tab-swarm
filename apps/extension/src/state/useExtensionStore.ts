@@ -1,7 +1,14 @@
 import { create, type StateCreator } from "zustand";
 import { createStore } from "zustand/vanilla";
 import type { AuthSession } from "../auth/chromeSessionStore.js";
-import type { PanicLockSource } from "../shared/messages.js";
+import type {
+  ConnectionStatus,
+  EncryptionStatus,
+  PanicLockSource,
+  PendingJoinRequest,
+} from "../shared/messages.js";
+
+export type { ConnectionStatus, EncryptionStatus, PendingJoinRequest };
 
 export type AuthStatus =
   | "loading"
@@ -11,23 +18,6 @@ export type AuthStatus =
   | "error";
 
 export type SessionRole = "idle" | "host" | "guest";
-
-export type ConnectionStatus =
-  | "disconnected"
-  | "connecting"
-  | "waiting-approval"
-  | "connected"
-  | "error";
-
-export interface EncryptionStatus {
-  media: "srtp" | "inactive";
-  dataChannel: "dtls" | "inactive";
-}
-
-export interface PendingJoinRequest {
-  guestPeerId: string;
-  guestEmail: string;
-}
 
 export interface ExtensionState {
   authStatus: AuthStatus;
@@ -59,6 +49,7 @@ export interface ExtensionState {
     connectedPeers?: number;
   }) => void;
   setEncryptionStatus: (status: EncryptionStatus) => void;
+  setPendingJoinRequests: (requests: PendingJoinRequest[]) => void;
   addJoinRequest: (request: PendingJoinRequest) => void;
   removeJoinRequest: (guestPeerId: string) => void;
   setSessionError: (message: string | null) => void;
@@ -137,6 +128,8 @@ const extensionStateCreator: StateCreator<ExtensionState> = (set) => ({
     })),
 
   setEncryptionStatus: (encryptionStatus) => set({ encryptionStatus }),
+
+  setPendingJoinRequests: (pendingJoinRequests) => set({ pendingJoinRequests }),
 
   addJoinRequest: (request) =>
     set((state) => {

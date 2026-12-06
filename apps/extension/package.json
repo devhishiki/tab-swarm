@@ -12,16 +12,19 @@
     "@tab-swarm/shared": "workspace:*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "socket.io-client": "^4.8.4",
     "zod": "^4.6.7",
     "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@crxjs/vite-plugin": "^3.0.0",
     "@tailwindcss/vite": "^4.3.5",
+    "@testing-library/react": "^16.3.0",
     "@types/chrome": "^0.3.9",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "jsdom": "^26.1.0",
     "tailwindcss": "^4.3.5",
     "vite": "^8.4.0"
   }

@@ -1,16 +1,80 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   ExtensionRuntimeMessage,
   ExtensionRuntimeResponse,
+  ExtensionStateSnapshot,
 } from "../shared/messages.js";
+import {
+  createHostMeshManager,
+  type HostMeshStateSnapshot,
+  type HostMeshStatus,
+} from "../webrtc/hostMeshManager.js";
 
-export function OffscreenApp() {
-  const [status, setStatus] = useState<"idle" | "capturing" | "locked">("idle");
+function toRuntimeSnapshot(
+  mesh: HostMeshStateSnapshot,
+): ExtensionStateSnapshot {
+  return {
+    panicLocked: mesh.panicLocked,
+    lastPanicSource: null,
+    offscreenStatus: mesh.status,
+    roomId: mesh.roomId,
+    hostPeerId: mesh.hostPeerId,
+    connectionStatus: mesh.connectionStatus,
+    encryptionStatus: mesh.encryptionStatus,
+    connectedPeers: mesh.connectedPeers,
+    pendingJoinRequests: mesh.pendingJoinRequests,
+    sessionError: mesh.error,
+  };
+}
+
+export interface OffscreenAppProps {
+  hostMeshFactory?: typeof createHostMeshManager;
+}
+
+export function OffscreenApp({
+  hostMeshFactory = createHostMeshManager,
+}: OffscreenAppProps) {
+  const [status, setStatus] = useState<HostMeshStatus>("idle");
+  const [roomId, setRoomId] = useState<string | null>(null);
+  const [connectedPeers, setConnectedPeers] = useState(0);
+
+  const meshRef = useRef<ReturnType<typeof createHostMeshManager> | null>(null);
 
   useEffect(() => {
     const runtime = globalThis.chrome?.runtime;
+
+    const mesh = hostMeshFactory({
+      onStateChange: (snapshot) => {
+        setStatus(snapshot.status);
+        setRoomId(snapshot.roomId);
+        setConnectedPeers(snapshot.connectedPeers);
+
+        if (runtime?.sendMessage) {
+          void runtime
+            .sendMessage({
+              type: "offscreen-status",
+              status: snapshot.status,
+              roomId: snapshot.roomId,
+              hostPeerId: snapshot.hostPeerId,
+              connectionStatus: snapshot.connectionStatus,
+              encryptionStatus: snapshot.encryptionStatus,
+              connectedPeers: snapshot.connectedPeers,
+              pendingJoinRequests: snapshot.pendingJoinRequests,
+              error: snapshot.error,
+            })
+            .catch(() => {
+              // Popup or service worker may be temporarily unavailable.
+            });
+        }
+      },
+    });
+    meshRef.current = mesh;
+
     if (!runtime?.onMessage) {
-      return;
+      return () => {
+        mesh.stop();
+        meshRef.current = null;
+      };
     }
 
     const listener = (
@@ -18,49 +82,95 @@ export function OffscreenApp() {
       _sender: chrome.runtime.MessageSender,
       sendResponse: (response: ExtensionRuntimeResponse) => void,
     ): boolean | undefined => {
-      if (message?.type === "panic-lock") {
-        setStatus("locked");
-        sendResponse({
-          ok: true,
-          state: {
-            panicLocked: true,
-            lastPanicSource: message.source,
-            offscreenStatus: "locked",
-            roomId: null,
-            connectedPeers: 0,
-          },
-        });
+      if (!message || typeof message !== "object" || !("type" in message)) {
         return false;
       }
 
-      if (message?.type === "reset-panic-lock") {
-        setStatus("idle");
-        sendResponse({
-          ok: true,
-          state: {
-            panicLocked: false,
-            lastPanicSource: null,
-            offscreenStatus: "idle",
-            roomId: null,
-            connectedPeers: 0,
-          },
-        });
-        return false;
+      switch (message.type) {
+        case "host-start": {
+          void mesh
+            .start({
+              signalingUrl: message.signalingUrl,
+              token: message.token,
+            })
+            .then(() => {
+              sendResponse({
+                ok: true,
+                state: toRuntimeSnapshot(mesh.getSnapshot()),
+              });
+            });
+          return true;
+        }
+        case "host-stop": {
+          mesh.stop();
+          sendResponse({
+            ok: true,
+            state: toRuntimeSnapshot(mesh.getSnapshot()),
+          });
+          return false;
+        }
+        case "host-approve-guest": {
+          mesh.approveGuest(message.guestPeerId);
+          sendResponse({
+            ok: true,
+            state: toRuntimeSnapshot(mesh.getSnapshot()),
+          });
+          return false;
+        }
+        case "host-reject-guest": {
+          mesh.rejectGuest(message.guestPeerId);
+          sendResponse({
+            ok: true,
+            state: toRuntimeSnapshot(mesh.getSnapshot()),
+          });
+          return false;
+        }
+        case "host-kick-guest": {
+          mesh.kickGuest(message.guestPeerId);
+          sendResponse({
+            ok: true,
+            state: toRuntimeSnapshot(mesh.getSnapshot()),
+          });
+          return false;
+        }
+        case "panic-lock": {
+          mesh.engagePanicLock();
+          sendResponse({
+            ok: true,
+            state: {
+              ...toRuntimeSnapshot(mesh.getSnapshot()),
+              lastPanicSource: message.source,
+            },
+          });
+          return false;
+        }
+        case "reset-panic-lock": {
+          mesh.resetPanicLock();
+          sendResponse({
+            ok: true,
+            state: toRuntimeSnapshot(mesh.getSnapshot()),
+          });
+          return false;
+        }
+        default:
+          return false;
       }
-
-      return false;
     };
 
     runtime.onMessage.addListener(listener);
     return () => {
       runtime.onMessage.removeListener(listener);
+      mesh.stop();
+      meshRef.current = null;
     };
-  }, []);
+  }, [hostMeshFactory]);
 
   return (
     <main className="p-4 font-sans text-sm text-slate-200">
       <h1>tab-swarm Offscreen Host</h1>
       <p data-testid="offscreen-status">Status: {status}</p>
+      {roomId ? <p data-testid="offscreen-room">Room: {roomId}</p> : null}
+      <p data-testid="offscreen-peers">Peers: {connectedPeers}</p>
     </main>
   );
 }

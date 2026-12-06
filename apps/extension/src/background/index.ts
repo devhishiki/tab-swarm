@@ -49,7 +49,15 @@ export function createBackgroundController(chromeApi: BackgroundChromeApi) {
     lastPanicSource: null,
     offscreenStatus: "idle",
     roomId: null,
+    hostPeerId: null,
+    connectionStatus: "disconnected",
+    encryptionStatus: {
+      media: "inactive",
+      dataChannel: "inactive",
+    },
     connectedPeers: 0,
+    pendingJoinRequests: [],
+    sessionError: null,
   };
 
   async function ensureTrustedSessionAccessLevel(): Promise<void> {
@@ -84,7 +92,12 @@ export function createBackgroundController(chromeApi: BackgroundChromeApi) {
     state.panicLocked = true;
     state.lastPanicSource = source;
     state.offscreenStatus = "locked";
+    state.roomId = null;
+    state.hostPeerId = null;
+    state.connectionStatus = "disconnected";
+    state.encryptionStatus = { media: "inactive", dataChannel: "inactive" };
     state.connectedPeers = 0;
+    state.pendingJoinRequests = [];
 
     if (typeof chromeApi.runtime.sendMessage === "function") {
       void chromeApi.runtime
@@ -93,6 +106,14 @@ export function createBackgroundController(chromeApi: BackgroundChromeApi) {
           // No active popup or offscreen listener open; state remains locked.
         });
     }
+  }
+
+  function snapshot(): ExtensionStateSnapshot {
+    return {
+      ...state,
+      encryptionStatus: { ...state.encryptionStatus },
+      pendingJoinRequests: [...state.pendingJoinRequests],
+    };
   }
 
   function register(): void {
@@ -115,12 +136,12 @@ export function createBackgroundController(chromeApi: BackgroundChromeApi) {
 
         switch (message.type) {
           case "get-state": {
-            sendResponse({ ok: true, state: { ...state } });
+            sendResponse({ ok: true, state: snapshot() });
             return false;
           }
           case "panic-lock": {
             applyPanicLock(message.source);
-            sendResponse({ ok: true, state: { ...state } });
+            sendResponse({ ok: true, state: snapshot() });
             return false;
           }
           case "reset-panic-lock": {
@@ -129,20 +150,30 @@ export function createBackgroundController(chromeApi: BackgroundChromeApi) {
             if (state.offscreenStatus === "locked") {
               state.offscreenStatus = "idle";
             }
-            sendResponse({ ok: true, state: { ...state } });
+            sendResponse({ ok: true, state: snapshot() });
             return false;
           }
           case "offscreen-status": {
-            state.offscreenStatus = message.status;
-            state.roomId = message.roomId;
-            state.connectedPeers = message.connectedPeers;
-            sendResponse({ ok: true, state: { ...state } });
+            if (!state.panicLocked || message.status === "locked") {
+              state.offscreenStatus = message.status;
+              state.roomId = message.roomId;
+              state.hostPeerId = message.hostPeerId ?? state.hostPeerId;
+              state.connectionStatus =
+                message.connectionStatus ?? state.connectionStatus;
+              state.encryptionStatus =
+                message.encryptionStatus ?? state.encryptionStatus;
+              state.connectedPeers = message.connectedPeers;
+              state.pendingJoinRequests =
+                message.pendingJoinRequests ?? state.pendingJoinRequests;
+              state.sessionError = message.error ?? null;
+            }
+            sendResponse({ ok: true, state: snapshot() });
             return false;
           }
           case "ensure-offscreen": {
             void ensureOffscreenDocument()
               .then(() => {
-                sendResponse({ ok: true, state: { ...state } });
+                sendResponse({ ok: true, state: snapshot() });
               })
               .catch((err: unknown) => {
                 const msg =
@@ -152,6 +183,14 @@ export function createBackgroundController(chromeApi: BackgroundChromeApi) {
                 sendResponse({ ok: false, error: msg });
               });
             return true;
+          }
+          case "host-start":
+          case "host-stop":
+          case "host-approve-guest":
+          case "host-reject-guest":
+          case "host-kick-guest": {
+            // Handled by the offscreen host document listener.
+            return false;
           }
           default: {
             sendResponse({ ok: false, error: "Unsupported message type." });
@@ -163,7 +202,7 @@ export function createBackgroundController(chromeApi: BackgroundChromeApi) {
   }
 
   return {
-    getState: (): ExtensionStateSnapshot => ({ ...state }),
+    getState: snapshot,
     applyPanicLock,
     ensureOffscreenDocument,
     register,

@@ -1,5 +1,5 @@
 import { RoomIdSchema } from "@tab-swarm/shared";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   createAuthSessionStore,
   createChromeSessionStorageAdapter,
@@ -10,7 +10,11 @@ import {
 } from "../auth/oidc.js";
 import { type ExtensionConfig, readExtensionConfig } from "../config.js";
 import { buildViewerFragmentUrl } from "../shared/fragment.js";
-import type { ExtensionRuntimeResponse } from "../shared/messages.js";
+import type {
+  ExtensionRuntimeMessage,
+  ExtensionRuntimeResponse,
+  ExtensionStateSnapshot,
+} from "../shared/messages.js";
 import { useExtensionStore } from "../state/useExtensionStore.js";
 
 export interface PopupAppProps {
@@ -37,6 +41,9 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
     setAuthSession,
     setAuthError,
     clearAuth,
+    setRoomSession,
+    setEncryptionStatus,
+    setPendingJoinRequests,
     setSessionError,
     engagePanicLock,
     resetPanicLock,
@@ -45,6 +52,38 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
 
   const [joinRoomInput, setJoinRoomInput] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
+
+  const applySnapshot = useCallback(
+    (snapshot: ExtensionStateSnapshot) => {
+      if (snapshot.panicLocked) {
+        engagePanicLock(snapshot.lastPanicSource ?? "popup");
+        return;
+      }
+
+      const activeHost =
+        snapshot.offscreenStatus === "capturing" ||
+        snapshot.offscreenStatus === "connecting";
+
+      setRoomSession({
+        role: activeHost ? "host" : "idle",
+        roomId: snapshot.roomId,
+        connectionStatus: snapshot.connectionStatus,
+        connectedPeers: snapshot.connectedPeers,
+      });
+      setEncryptionStatus(snapshot.encryptionStatus);
+      setPendingJoinRequests(snapshot.pendingJoinRequests);
+      if (snapshot.sessionError) {
+        setSessionError(snapshot.sessionError);
+      }
+    },
+    [
+      engagePanicLock,
+      setEncryptionStatus,
+      setPendingJoinRequests,
+      setRoomSession,
+      setSessionError,
+    ],
+  );
 
   useEffect(() => {
     let active = true;
@@ -75,8 +114,8 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
           const resp = (await globalThis.chrome.runtime.sendMessage({
             type: "get-state",
           })) as ExtensionRuntimeResponse | undefined;
-          if (active && resp?.ok && resp.state.panicLocked) {
-            engagePanicLock(resp.state.lastPanicSource ?? "popup");
+          if (active && resp?.ok) {
+            applySnapshot(resp.state);
           }
         } catch {
           // Background worker may not be awake yet; local default stays safe.
@@ -85,10 +124,40 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
     }
 
     void hydrate();
+
+    const runtime = globalThis.chrome?.runtime;
+    const listener = (message: ExtensionRuntimeMessage) => {
+      if (!active || !message || typeof message !== "object") return;
+      if (message.type === "panic-lock") {
+        engagePanicLock(message.source);
+        return;
+      }
+      if (message.type === "offscreen-status") {
+        applySnapshot({
+          panicLocked: message.status === "locked",
+          lastPanicSource: null,
+          offscreenStatus: message.status,
+          roomId: message.roomId,
+          hostPeerId: message.hostPeerId ?? null,
+          connectionStatus: message.connectionStatus ?? "disconnected",
+          encryptionStatus: message.encryptionStatus ?? {
+            media: "inactive",
+            dataChannel: "inactive",
+          },
+          connectedPeers: message.connectedPeers,
+          pendingJoinRequests: message.pendingJoinRequests ?? [],
+          sessionError: message.error ?? null,
+        });
+      }
+    };
+
+    runtime?.onMessage?.addListener(listener);
     return () => {
       active = false;
+      runtime?.onMessage?.removeListener(listener);
     };
   }, [
+    applySnapshot,
     clearAuth,
     engagePanicLock,
     setAuthError,
@@ -156,7 +225,7 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
     }
   }
 
-  async function handlePrepareHost() {
+  async function handleStartHost() {
     if (panicLocked) {
       setSessionError("Panic Lock is active. Reset Panic Lock before sharing.");
       return;
@@ -168,13 +237,35 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
       return;
     }
     try {
+      const sessionStore = createAuthSessionStore(
+        createChromeSessionStorageAdapter(),
+      );
+      const session = await sessionStore.load();
+      if (!session) {
+        setSessionError("Sign in before starting a Host session.");
+        return;
+      }
+
       if (globalThis.chrome?.runtime?.sendMessage) {
-        const resp = (await globalThis.chrome.runtime.sendMessage({
+        const ensureResp = (await globalThis.chrome.runtime.sendMessage({
           type: "ensure-offscreen",
         })) as ExtensionRuntimeResponse | undefined;
-        if (resp && !resp.ok) {
-          setSessionError(resp.error);
+        if (ensureResp && !ensureResp.ok) {
+          setSessionError(ensureResp.error);
           return;
+        }
+
+        const startResp = (await globalThis.chrome.runtime.sendMessage({
+          type: "host-start",
+          signalingUrl: config.signalingUrl,
+          token: session.token,
+        })) as ExtensionRuntimeResponse | undefined;
+        if (startResp && !startResp.ok) {
+          setSessionError(startResp.error);
+          return;
+        }
+        if (startResp?.ok) {
+          applySnapshot(startResp.state);
         }
       }
       setSessionError(null);
@@ -182,8 +273,42 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
       setSessionError(
         err instanceof Error
           ? err.message
-          : "Failed to initialize offscreen host.",
+          : "Failed to start offscreen host session.",
       );
+    }
+  }
+
+  async function handleStopHost() {
+    if (globalThis.chrome?.runtime?.sendMessage) {
+      await globalThis.chrome.runtime
+        .sendMessage({ type: "host-stop" })
+        .catch(() => undefined);
+    }
+    setRoomSession({
+      role: "idle",
+      roomId: null,
+      connectionStatus: "disconnected",
+      connectedPeers: 0,
+    });
+    setEncryptionStatus({ media: "inactive", dataChannel: "inactive" });
+    setPendingJoinRequests([]);
+  }
+
+  async function handleApproveGuest(guestPeerId: string) {
+    removeJoinRequest(guestPeerId);
+    if (globalThis.chrome?.runtime?.sendMessage) {
+      await globalThis.chrome.runtime
+        .sendMessage({ type: "host-approve-guest", guestPeerId })
+        .catch(() => undefined);
+    }
+  }
+
+  async function handleRejectGuest(guestPeerId: string) {
+    removeJoinRequest(guestPeerId);
+    if (globalThis.chrome?.runtime?.sendMessage) {
+      await globalThis.chrome.runtime
+        .sendMessage({ type: "host-reject-guest", guestPeerId })
+        .catch(() => undefined);
     }
   }
 
@@ -207,6 +332,10 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
       window.open(targetUrl, "_blank", "noopener,noreferrer");
     }
   }
+
+  const isHostActive =
+    role === "host" &&
+    (connectionStatus === "connecting" || connectionStatus === "connected");
 
   return (
     <main className="flex flex-col gap-3 p-4 text-sm text-slate-100">
@@ -314,14 +443,24 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
           </p>
         )}
 
-        <button
-          type="button"
-          disabled={authStatus !== "signed-in" || panicLocked}
-          onClick={() => void handlePrepareHost()}
-          className="mt-2.5 w-full rounded-md bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          Prepare Offscreen Host
-        </button>
+        {isHostActive ? (
+          <button
+            type="button"
+            onClick={() => void handleStopHost()}
+            className="mt-2.5 w-full rounded-md bg-slate-700 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-600"
+          >
+            Stop Host Session
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={authStatus !== "signed-in" || panicLocked}
+            onClick={() => void handleStartHost()}
+            className="mt-2.5 w-full rounded-md bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Start Offscreen Host
+          </button>
+        )}
 
         {sessionError && (
           <p role="alert" className="mt-2 text-xs text-rose-400">
@@ -346,14 +485,14 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
                   <div className="flex gap-1">
                     <button
                       type="button"
-                      onClick={() => removeJoinRequest(req.guestPeerId)}
+                      onClick={() => void handleApproveGuest(req.guestPeerId)}
                       className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] text-white"
                     >
                       Approve
                     </button>
                     <button
                       type="button"
-                      onClick={() => removeJoinRequest(req.guestPeerId)}
+                      onClick={() => void handleRejectGuest(req.guestPeerId)}
                       className="rounded bg-slate-700 px-2 py-0.5 text-[11px] text-slate-200"
                     >
                       Reject

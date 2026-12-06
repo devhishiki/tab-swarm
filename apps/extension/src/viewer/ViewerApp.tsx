@@ -1,13 +1,31 @@
 import { RoomIdSchema } from "@tab-swarm/shared";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  createAuthSessionStore,
+  createChromeSessionStorageAdapter,
+} from "../auth/chromeSessionStore.js";
+import { type ExtensionConfig, readExtensionConfig } from "../config.js";
 import { parseRoomFragment } from "../shared/fragment.js";
 import { useExtensionStore } from "../state/useExtensionStore.js";
+import { createGuestPeerManager } from "../webrtc/guestPeerManager.js";
+import {
+  mapKeyEventToDomInput,
+  mapMouseEventToDomInput,
+  mapWheelEventToDomInput,
+} from "./domInputMapper.js";
 
 export interface ViewerAppProps {
   initialHash?: string;
+  config?: ExtensionConfig;
+  guestPeerFactory?: typeof createGuestPeerManager;
 }
 
-export function ViewerApp({ initialHash }: ViewerAppProps) {
+export function ViewerApp({
+  initialHash,
+  config: providedConfig,
+  guestPeerFactory = createGuestPeerManager,
+}: ViewerAppProps) {
+  const config = providedConfig ?? readExtensionConfig();
   const resolvedHash =
     initialHash ?? (typeof window !== "undefined" ? window.location.hash : "");
   const initialParsed = parseRoomFragment(resolvedHash);
@@ -17,8 +35,20 @@ export function ViewerApp({ initialHash }: ViewerAppProps) {
     initialParsed.error,
   );
   const [manualRoomInput, setManualRoomInput] = useState("");
-  const { connectionStatus, encryptionStatus, panicLocked } =
-    useExtensionStore();
+  const {
+    connectionStatus,
+    encryptionStatus,
+    sessionError,
+    panicLocked,
+    setRoomSession,
+    setEncryptionStatus,
+    setSessionError,
+  } = useExtensionStore();
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const guestRef = useRef<ReturnType<typeof createGuestPeerManager> | null>(
+    null,
+  );
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -35,6 +65,73 @@ export function ViewerApp({ initialHash }: ViewerAppProps) {
     };
   }, []);
 
+  useEffect(() => {
+    if (!roomId || !config.signalingUrl) {
+      return;
+    }
+    if (!globalThis.chrome?.storage?.session) {
+      return;
+    }
+
+    let cancelled = false;
+    const manager = guestPeerFactory({
+      onStateChange: (snapshot) => {
+        if (cancelled) return;
+        setRoomSession({
+          role: "guest",
+          roomId: snapshot.roomId,
+          connectionStatus: snapshot.connectionStatus,
+          connectedPeers: snapshot.connectionStatus === "connected" ? 1 : 0,
+        });
+        setEncryptionStatus(snapshot.encryptionStatus);
+        setSessionError(snapshot.error);
+      },
+      onRemoteStream: (stream) => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+        }
+      },
+    });
+    guestRef.current = manager;
+
+    void (async () => {
+      try {
+        const sessionStore = createAuthSessionStore(
+          createChromeSessionStorageAdapter(),
+        );
+        const session = await sessionStore.load();
+        if (cancelled) return;
+        if (!session) {
+          setSessionError("Sign in via the extension popup before joining.");
+          return;
+        }
+        await manager.join({
+          signalingUrl: config.signalingUrl as string,
+          token: session.token,
+          roomId,
+        });
+      } catch (err) {
+        if (cancelled) return;
+        setSessionError(
+          err instanceof Error ? err.message : "Failed to join room.",
+        );
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      manager.leave();
+      guestRef.current = null;
+    };
+  }, [
+    config.signalingUrl,
+    guestPeerFactory,
+    roomId,
+    setEncryptionStatus,
+    setRoomSession,
+    setSessionError,
+  ]);
+
   function handleSelectRoom(e: React.FormEvent) {
     e.preventDefault();
     const parsed = RoomIdSchema.safeParse(manualRoomInput.trim());
@@ -46,6 +143,44 @@ export function ViewerApp({ initialHash }: ViewerAppProps) {
     setRoomId(parsed.data);
     if (typeof window !== "undefined") {
       window.location.hash = `room=${encodeURIComponent(parsed.data)}`;
+    }
+  }
+
+  function handleMouse(
+    action: "move" | "down" | "up",
+    e: React.MouseEvent<HTMLVideoElement>,
+  ) {
+    if (panicLocked || !videoRef.current || !guestRef.current) return;
+    const mapped = mapMouseEventToDomInput(
+      action,
+      e.nativeEvent,
+      videoRef.current.getBoundingClientRect(),
+    );
+    if (mapped) {
+      guestRef.current.sendInputEvent(mapped);
+    }
+  }
+
+  function handleWheel(e: React.WheelEvent<HTMLVideoElement>) {
+    if (panicLocked || !videoRef.current || !guestRef.current) return;
+    const mapped = mapWheelEventToDomInput(
+      e.nativeEvent,
+      videoRef.current.getBoundingClientRect(),
+    );
+    if (mapped) {
+      guestRef.current.sendInputEvent(mapped);
+    }
+  }
+
+  function handleKey(
+    action: "down" | "up",
+    e: React.KeyboardEvent<HTMLVideoElement>,
+  ) {
+    if (panicLocked || !guestRef.current) return;
+    const mapped = mapKeyEventToDomInput(action, e.nativeEvent);
+    if (mapped) {
+      e.preventDefault();
+      guestRef.current.sendInputEvent(mapped);
     }
   }
 
@@ -88,6 +223,15 @@ export function ViewerApp({ initialHash }: ViewerAppProps) {
         </div>
       )}
 
+      {sessionError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-rose-500/40 bg-rose-950/60 p-3 text-sm text-rose-200"
+        >
+          {sessionError}
+        </div>
+      )}
+
       {roomId ? (
         <section className="flex flex-1 flex-col gap-3">
           <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900/70 px-4 py-2 text-xs">
@@ -97,10 +241,18 @@ export function ViewerApp({ initialHash }: ViewerAppProps) {
 
           <div className="relative flex min-h-[420px] flex-1 items-center justify-center rounded-xl border border-slate-800 bg-slate-900">
             <video
+              ref={videoRef}
+              tabIndex={0}
               aria-label="Shared host tab stream"
               autoPlay
               playsInline
-              className="max-h-[75vh] w-full rounded-xl object-contain"
+              onMouseMove={(e) => handleMouse("move", e)}
+              onMouseDown={(e) => handleMouse("down", e)}
+              onMouseUp={(e) => handleMouse("up", e)}
+              onWheel={handleWheel}
+              onKeyDown={(e) => handleKey("down", e)}
+              onKeyUp={(e) => handleKey("up", e)}
+              className="max-h-[75vh] w-full rounded-xl object-contain focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
               <track kind="captions" />
             </video>
