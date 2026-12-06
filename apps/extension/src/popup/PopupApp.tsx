@@ -74,6 +74,11 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
       setPendingJoinRequests(snapshot.pendingJoinRequests);
       if (snapshot.sessionError) {
         setSessionError(snapshot.sessionError);
+      } else if (
+        snapshot.offscreenStatus === "error" ||
+        snapshot.connectionStatus === "error"
+      ) {
+        setSessionError("Failed to start host session.");
       }
     },
     [
@@ -243,6 +248,7 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
       );
       return;
     }
+    setSessionError(null);
     try {
       const sessionStore = createAuthSessionStore(
         createChromeSessionStorageAdapter(),
@@ -253,53 +259,60 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
         return;
       }
 
-      if (globalThis.chrome?.runtime?.sendMessage) {
-        let streamId: string | undefined;
-        if (globalThis.chrome?.tabs?.query) {
-          // Capture the target tabId and Origin once at session start; never re-queried dynamically.
-          const [initialTab] = await globalThis.chrome.tabs.query({
-            active: true,
-            currentWindow: true,
-          });
-          if (initialTab?.id !== undefined) {
-            const pinResp = (await globalThis.chrome.runtime.sendMessage({
-              type: "host-pin-tab",
-              tabId: initialTab.id,
-              ...(initialTab.url !== undefined
-                ? { initialUrl: initialTab.url }
-                : {}),
-            })) as ExtensionRuntimeResponse | undefined;
-            if (pinResp && !pinResp.ok) {
-              setSessionError(pinResp.error);
-              return;
-            }
-            streamId = pinResp?.ok ? pinResp.streamId : undefined;
+      if (!globalThis.chrome?.runtime?.sendMessage) {
+        setSessionError("Extension runtime messaging is unavailable.");
+        return;
+      }
+
+      let streamId: string | undefined;
+      if (globalThis.chrome?.tabs?.query) {
+        // Capture the target tabId and Origin once at session start; never re-queried dynamically.
+        const [initialTab] = await globalThis.chrome.tabs.query({
+          active: true,
+          currentWindow: true,
+        });
+        if (initialTab?.id !== undefined) {
+          const pinResp = (await globalThis.chrome.runtime.sendMessage({
+            type: "host-pin-tab",
+            tabId: initialTab.id,
+            ...(initialTab.url !== undefined
+              ? { initialUrl: initialTab.url }
+              : {}),
+          })) as ExtensionRuntimeResponse | undefined;
+          if (pinResp && !pinResp.ok) {
+            setSessionError(pinResp.error);
+            return;
           }
-        }
-
-        const ensureResp = (await globalThis.chrome.runtime.sendMessage({
-          type: "ensure-offscreen",
-        })) as ExtensionRuntimeResponse | undefined;
-        if (ensureResp && !ensureResp.ok) {
-          setSessionError(ensureResp.error);
-          return;
-        }
-
-        const startResp = (await globalThis.chrome.runtime.sendMessage({
-          type: "host-start",
-          signalingUrl: config.signalingUrl,
-          token: session.token,
-          ...(streamId !== undefined ? { streamId } : {}),
-        })) as ExtensionRuntimeResponse | undefined;
-        if (startResp && !startResp.ok) {
-          setSessionError(startResp.error);
-          return;
-        }
-        if (startResp?.ok) {
-          applySnapshot(startResp.state);
+          streamId = pinResp?.ok ? pinResp.streamId : undefined;
         }
       }
-      setSessionError(null);
+
+      const ensureResp = (await globalThis.chrome.runtime.sendMessage({
+        type: "ensure-offscreen",
+      })) as ExtensionRuntimeResponse | undefined;
+      if (ensureResp && !ensureResp.ok) {
+        setSessionError(ensureResp.error);
+        return;
+      }
+
+      const startResp = (await globalThis.chrome.runtime.sendMessage({
+        type: "host-start",
+        signalingUrl: config.signalingUrl,
+        token: session.token,
+        ...(streamId !== undefined ? { streamId } : {}),
+      })) as ExtensionRuntimeResponse | undefined;
+      if (!startResp) {
+        setSessionError("Offscreen host did not respond to start request.");
+        return;
+      }
+      if (!startResp.ok) {
+        if (startResp.state) {
+          applySnapshot(startResp.state);
+        }
+        setSessionError(startResp.error);
+        return;
+      }
+      applySnapshot(startResp.state);
     } catch (err) {
       setSessionError(
         err instanceof Error

@@ -130,9 +130,26 @@ export function OffscreenApp({
               token: message.token,
               ...(mediaStream ? { mediaStream } : {}),
             });
+            const snapshot = toRuntimeSnapshot(mesh.getSnapshot());
+            if (
+              snapshot.offscreenStatus === "error" ||
+              snapshot.panicLocked ||
+              snapshot.sessionError
+            ) {
+              sendResponse({
+                ok: false,
+                error:
+                  snapshot.sessionError ??
+                  (snapshot.panicLocked
+                    ? "Panic Lock is active. Reset Panic Lock before sharing."
+                    : "Failed to start host capture."),
+                state: snapshot,
+              });
+              return;
+            }
             sendResponse({
               ok: true,
-              state: toRuntimeSnapshot(mesh.getSnapshot()),
+              state: snapshot,
             });
           })().catch((err: unknown) => {
             sendResponse({

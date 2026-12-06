@@ -163,4 +163,76 @@ describe("OffscreenApp runtime messaging lifecycle", () => {
       );
     });
   });
+
+  it("returns ok: false with error state when host-start fails in hostMeshManager", async () => {
+    const listeners: Array<
+      (
+        message: ExtensionRuntimeMessage,
+        sender: chrome.runtime.MessageSender,
+        sendResponse: (resp: ExtensionRuntimeResponse) => void,
+      ) => boolean | undefined
+    > = [];
+
+    (globalThis as { chrome?: unknown }).chrome = {
+      runtime: {
+        onMessage: {
+          addListener: (cb: (typeof listeners)[number]) => listeners.push(cb),
+          removeListener: vi.fn(),
+        },
+        sendMessage: vi.fn(async () => undefined),
+      },
+    };
+
+    const fakeMeshFactory = vi.fn((deps: HostMeshManagerDeps = {}) => {
+      const errorSnapshot = {
+        status: "error" as const,
+        roomId: null,
+        hostPeerId: null,
+        connectionStatus: "error" as const,
+        encryptionStatus: {
+          media: "inactive" as const,
+          dataChannel: "inactive" as const,
+        },
+        connectedPeers: 0,
+        pendingJoinRequests: [],
+        error: "Failed to fetch ICE servers: connect ECONNREFUSED",
+        panicLocked: false,
+      };
+      return {
+        getSnapshot: () => errorSnapshot,
+        start: vi.fn(async () => {
+          deps.onStateChange?.(errorSnapshot);
+        }),
+        stop: vi.fn(),
+        approveGuest: vi.fn(),
+        rejectGuest: vi.fn(),
+        kickGuest: vi.fn(),
+        attachMediaStream: vi.fn(),
+        muteOutgoingTracks: vi.fn(),
+        engagePanicLock: vi.fn(),
+        resetPanicLock: vi.fn(),
+      };
+    });
+
+    render(<OffscreenApp hostMeshFactory={fakeMeshFactory} />);
+
+    const startResp = await new Promise<ExtensionRuntimeResponse>((resolve) => {
+      listeners[0]?.(
+        {
+          type: "host-start",
+          signalingUrl: "http://localhost:8080",
+          token: "host-token",
+        },
+        {} as chrome.runtime.MessageSender,
+        resolve,
+      );
+    });
+
+    expect(startResp.ok).toBe(false);
+    if (!startResp.ok) {
+      expect(startResp.error).toContain("ECONNREFUSED");
+      expect(startResp.state?.offscreenStatus).toBe("error");
+      expect(startResp.state?.connectionStatus).toBe("error");
+    }
+  });
 });

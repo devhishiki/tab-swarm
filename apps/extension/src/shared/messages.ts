@@ -72,4 +72,4 @@ export interface ExtensionStateSnapshot {
 
 export type ExtensionRuntimeResponse =
   | { ok: true; state: ExtensionStateSnapshot; streamId?: string }
-  | { ok: false; error: string };
+  | { ok: false; error: string; state?: ExtensionStateSnapshot };
