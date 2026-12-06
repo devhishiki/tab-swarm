@@ -48,4 +48,50 @@ describe("loadConfig", () => {
       loadConfig({ ALLOWED_ORIGINS: "chrome-extension://*" }),
     ).toThrow();
   });
+
+  it("parses ADMIN_EMAILS and pinned RS256/HS256 JWT config while failing closed on misconfiguration", () => {
+    const rsCfg = loadConfig({
+      ADMIN_EMAILS: "Admin@Example.com, sec@example.com",
+      JWT_ALG: "RS256",
+      OIDC_ISSUER: "https://idp.example.com",
+      OIDC_AUDIENCE: "tab-swarm",
+      OIDC_JWKS_URI: "https://idp.example.com/.well-known/jwks.json",
+      OIDC_HOSTED_DOMAIN: "example.com",
+    });
+    expect(rsCfg.adminEmails).toEqual(["admin@example.com", "sec@example.com"]);
+    expect(rsCfg.auth).toEqual({
+      alg: "RS256",
+      issuer: "https://idp.example.com",
+      audience: "tab-swarm",
+      jwksUri: "https://idp.example.com/.well-known/jwks.json",
+      hostedDomain: "example.com",
+    });
+
+    const hsCfg = loadConfig({
+      JWT_ALG: "HS256",
+      OIDC_ISSUER: "https://idp.example.com",
+      OIDC_AUDIENCE: "tab-swarm",
+      JWT_HS256_SECRET: "0123456789abcdef0123456789abcdef",
+    });
+    expect(hsCfg.auth?.alg).toBe("HS256");
+
+    expect(() =>
+      loadConfig({ JWT_ALG: "HS256", OIDC_ISSUER: "https://idp.example.com" }),
+    ).toThrow();
+    expect(() =>
+      loadConfig({
+        JWT_ALG: "HS256",
+        OIDC_ISSUER: "https://idp.example.com",
+        OIDC_AUDIENCE: "tab-swarm",
+        JWT_HS256_SECRET: "too-short",
+      }),
+    ).toThrow();
+    expect(() =>
+      loadConfig({
+        JWT_ALG: "none",
+        OIDC_ISSUER: "https://idp.example.com",
+        OIDC_AUDIENCE: "tab-swarm",
+      }),
+    ).toThrow();
+  });
 });

@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { createHmac } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type App, createApp, MAX_SOCKET_BUFFER_BYTES } from "./app.js";
 import type { Authenticator } from "./auth.js";
+import { createJwtAuthenticator } from "./jwt.js";
 
 const EXT_ORIGIN = `chrome-extension://${"a".repeat(32)}`;
 const OTHER_EXT_ORIGIN = `chrome-extension://${"b".repeat(32)}`;
@@ -224,5 +226,99 @@ describe("signaling-server HTTP & Socket.io app", () => {
       (await app.inject({ method: "GET", url: "/api/rooms", headers }))
         .statusCode,
     ).toBe(429);
+  });
+
+  it("wires strict JWT RBAC, fail-closed allowlist, and revokeEmail on DELETE /api/allowlist/:email", async () => {
+    const secret = "test-hs256-secret-that-is-over-32-bytes";
+    const nowSeconds = 1_700_000_000;
+    const sign = (payload: Record<string, unknown>) => {
+      const h = Buffer.from(
+        JSON.stringify({ alg: "HS256", typ: "JWT" }),
+      ).toString("base64url");
+      const p = Buffer.from(JSON.stringify(payload)).toString("base64url");
+      const s = createHmac("sha256", secret)
+        .update(`${h}.${p}`)
+        .digest("base64url");
+      return `${h}.${p}.${s}`;
+    };
+
+    active = await createApp({
+      config: {
+        allowedOrigins: [EXT_ORIGIN, ADMIN_ORIGIN],
+        maxGuests: 6,
+        ice: { stunUrls: [] },
+      },
+      authenticator: createJwtAuthenticator({
+        alg: "HS256",
+        secret,
+        issuer: "https://idp.example.com",
+        audience: "tab-swarm",
+        hostedDomain: "example.com",
+        adminEmails: ["boss@example.com"],
+        nowMs: () => nowSeconds * 1000,
+      }),
+    });
+
+    const { app, signaling } = active;
+    const revokeSpy = vi.spyOn(signaling, "revokeEmail");
+
+    const bossJwt = sign({
+      iss: "https://idp.example.com",
+      aud: "tab-swarm",
+      exp: nowSeconds + 600,
+      email_verified: true,
+      email: "boss@example.com",
+      hd: "example.com",
+    });
+    const memberJwt = sign({
+      iss: "https://idp.example.com",
+      aud: "tab-swarm",
+      exp: nowSeconds + 600,
+      email_verified: true,
+      email: "member@example.com",
+      hd: "example.com",
+    });
+
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/ice-servers",
+          headers: { authorization: `Bearer ${memberJwt}` },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/allowlist",
+          headers: { authorization: `Bearer ${bossJwt}` },
+          payload: { email: "member@example.com" },
+        })
+      ).statusCode,
+    ).toBe(201);
+
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/ice-servers",
+          headers: { authorization: `Bearer ${memberJwt}` },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    expect(
+      (
+        await app.inject({
+          method: "DELETE",
+          url: "/api/allowlist/member@example.com",
+          headers: { authorization: `Bearer ${bossJwt}` },
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect(revokeSpy).toHaveBeenCalledWith("member@example.com");
   });
 });

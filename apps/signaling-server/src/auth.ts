@@ -13,6 +13,8 @@ export type AuthenticatedUser = {
   email: string;
   /** True for bootstrap administrators (`ADMIN_EMAILS` or a verified admin claim). */
   admin: boolean;
+  /** Token expiration timestamp in Unix epoch milliseconds, when provided by the verifier. */
+  expiresAt?: number;
 };
 
 /** Resolves a bearer token to a user, or `undefined` when it is missing or invalid. */
@@ -30,6 +32,10 @@ export function parseBearerToken(
   if (header === undefined) return undefined;
   const match = /^Bearer ([^\s]+)$/.exec(header);
   return match?.[1];
+}
+
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
 }
 
 /**

@@ -18,7 +18,12 @@ import { RateLimiter } from "./rate-limit.js";
 import { createInMemoryRepository, type Repository } from "./repository.js";
 import { RoomService } from "./room-service.js";
 import { registerRoutes } from "./routes/index.js";
-import { attachSignaling, type ServerLike, SocketRegistry } from "./socket.js";
+import {
+  attachSignaling,
+  type ServerLike,
+  type SignalingController,
+  SocketRegistry,
+} from "./socket.js";
 
 /** Socket.io `maxHttpBufferSize`: no client message may exceed 64 KB. */
 export const MAX_SOCKET_BUFFER_BYTES = 64 * 1024;
@@ -48,6 +53,7 @@ export type AppOptions = {
   rateLimits?: RateLimitConfig;
   logger?: FastifyServerOptions["logger"];
   audit?: AuditLogger;
+  nowMs?: () => number;
 };
 
 export type App = {
@@ -55,6 +61,7 @@ export type App = {
   io: Server;
   rooms: RoomService;
   repository: Repository;
+  signaling: SignalingController;
 };
 
 export async function createApp(options: AppOptions): Promise<App> {
@@ -117,6 +124,8 @@ export async function createApp(options: AppOptions): Promise<App> {
     audit,
   );
 
+  let signaling: SignalingController | undefined;
+
   registerRoutes(app, {
     guards: createGuards({
       authenticator,
@@ -128,6 +137,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     allowlist: repository.allowlist,
     ice: config.ice,
     audit,
+    onRevokeEmail: (email) => signaling?.revokeEmail(email),
   });
 
   const io = new Server(app.server, {
@@ -151,7 +161,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     },
   });
   // Socket.io's own typings are broader than the slice `attachSignaling` uses.
-  attachSignaling(io as unknown as ServerLike, {
+  signaling = attachSignaling(io as unknown as ServerLike, {
     registry,
     rooms,
     authenticator,
@@ -159,10 +169,11 @@ export async function createApp(options: AppOptions): Promise<App> {
     socketLimiter: new RateLimiter(limits.socketLimit, limits.windowMs),
     userLimiter: new RateLimiter(limits.userLimit, limits.windowMs),
     audit,
+    ...(options.nowMs ? { nowMs: options.nowMs } : {}),
   });
   app.addHook("onClose", async () => {
     await io.close();
   });
 
-  return { app, io, rooms, repository };
+  return { app, io, rooms, repository, signaling };
 }

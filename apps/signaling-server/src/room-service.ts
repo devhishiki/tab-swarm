@@ -118,6 +118,33 @@ export class RoomService {
     this.removeGuest(room, socketId);
   }
 
+  /**
+   * Evict a socket due to allowlist revocation or token expiration, notifying the
+   * evicted participant (and closing the whole room if they were host).
+   */
+  evictSocket(
+    socketId: string,
+    reason: Extract<RoomClosedReason, "revoked" | "expired">,
+  ): void {
+    const roomId = this.socketRooms.get(socketId);
+    if (roomId === undefined) return;
+    const room = this.rooms.get(roomId);
+    if (room === undefined) {
+      this.socketRooms.delete(socketId);
+      return;
+    }
+    if (room.host.socketId === socketId) {
+      this.close(room, reason);
+      return;
+    }
+    this.send(socketId, {
+      type: "room-closed",
+      roomId: room.roomId,
+      reason,
+    });
+    this.removeGuest(room, socketId);
+  }
+
   /** Close a room on behalf of an administrator. Returns false if there is no such room. */
   closeRoom(
     roomId: string,

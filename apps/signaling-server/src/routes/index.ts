@@ -15,6 +15,7 @@ export type RouteDeps = {
   allowlist: AllowlistRepository;
   ice: IceConfig;
   audit?: AuditLogger;
+  onRevokeEmail?: (email: string) => Promise<void> | void;
 };
 
 /** Every HTTP route is registered here, one module per feature. */

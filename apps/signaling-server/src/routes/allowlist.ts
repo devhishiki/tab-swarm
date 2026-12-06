@@ -18,6 +18,7 @@ export function registerAllowlistRoutes(
     guards: Guards;
     allowlist: AllowlistRepository;
     audit?: AuditLogger;
+    onRevokeEmail?: (email: string) => Promise<void> | void;
   },
 ): void {
   const preHandler = deps.guards.requireAdmin;
@@ -49,6 +50,7 @@ export function registerAllowlistRoutes(
         eventType: "access-revoked",
         reason: "allowlist-removed",
       });
+      await deps.onRevokeEmail?.(email.data);
       return reply.code(204).send();
     },
   );

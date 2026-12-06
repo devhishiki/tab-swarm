@@ -1,10 +1,15 @@
 import { randomBytes } from "node:crypto";
-import { parseClientMessage, type ServerMessage } from "@tab-swarm/shared";
+import {
+  parseClientMessage,
+  type RoomClosedReason,
+  type ServerMessage,
+} from "@tab-swarm/shared";
 import type { AuditLogger } from "./audit.js";
 import {
   type AuthenticatedUser,
   type Authenticator,
   isAuthorized,
+  normalizeEmail,
 } from "./auth.js";
 import type { RateLimiter } from "./rate-limit.js";
 import type { AllowlistRepository } from "./repository.js";
@@ -12,6 +17,8 @@ import type { RoomService, Sender } from "./room-service.js";
 
 /** The one Socket.io event name carrying every `ClientMessage` / `ServerMessage`. */
 export const SIGNALING_EVENT = "message";
+
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /** The slice of a Socket.io socket used here (lets tests inject a fake). */
 export type SocketLike = {
@@ -57,6 +64,20 @@ export type SignalingDeps = {
   userLimiter: RateLimiter;
   newPeerId?: () => string;
   audit?: AuditLogger;
+  nowMs?: () => number;
+};
+
+export type SignalingController = {
+  /** Immediately evict and disconnect active non-authorized sockets for `email`. */
+  revokeEmail: (email: string) => Promise<void>;
+  /** Evict and disconnect any active sockets whose token `exp` has passed. */
+  disconnectExpired: () => void;
+};
+
+type ActiveSocketEntry = {
+  socket: SocketLike;
+  user: AuthenticatedUser;
+  expiryTimer?: ReturnType<typeof setTimeout>;
 };
 
 function isUser(value: unknown): value is AuthenticatedUser {
@@ -78,9 +99,74 @@ export function newPeerId(): string {
  *  - each socket gets a server-assigned peer id and its messages are handled in order;
  *  - every message is rate limited per socket and per user, then validated against the
  *    shared schemas before it reaches the room logic;
+ *  - active connections are immediately evicted and disconnected upon allowlist removal
+ *    or token `exp` expiration;
  *  - invalid messages are answered with a fixed error that never echoes the payload.
  */
-export function attachSignaling(io: ServerLike, deps: SignalingDeps): void {
+export function attachSignaling(
+  io: ServerLike,
+  deps: SignalingDeps,
+): SignalingController {
+  const nowMs = deps.nowMs ?? Date.now;
+  const activeSockets = new Map<string, ActiveSocketEntry>();
+  const socketsByEmail = new Map<string, Set<string>>();
+
+  function unregisterSocket(socketId: string): ActiveSocketEntry | undefined {
+    const entry = activeSockets.get(socketId);
+    if (entry === undefined) return undefined;
+    if (entry.expiryTimer !== undefined) {
+      clearTimeout(entry.expiryTimer);
+    }
+    activeSockets.delete(socketId);
+    const key = normalizeEmail(entry.user.email);
+    const bucket = socketsByEmail.get(key);
+    if (bucket !== undefined) {
+      bucket.delete(socketId);
+      if (bucket.size === 0) socketsByEmail.delete(key);
+    }
+    return entry;
+  }
+
+  function evictAndDisconnect(
+    socketId: string,
+    reason: Extract<RoomClosedReason, "revoked" | "expired">,
+  ): void {
+    const entry = unregisterSocket(socketId);
+    if (entry === undefined) return;
+    deps.rooms.evictSocket(socketId, reason);
+    deps.registry.remove(socketId);
+    deps.socketLimiter.forget(socketId);
+    entry.socket.disconnect(true);
+  }
+
+  function scheduleExpiry(socketId: string, expiresAt: number): void {
+    const entry = activeSockets.get(socketId);
+    if (entry === undefined) return;
+    if (entry.expiryTimer !== undefined) {
+      clearTimeout(entry.expiryTimer);
+      entry.expiryTimer = undefined;
+    }
+    const remaining = expiresAt - nowMs();
+    if (remaining <= 0) {
+      evictAndDisconnect(socketId, "expired");
+      return;
+    }
+    const delay = Math.min(remaining, MAX_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      const current = activeSockets.get(socketId);
+      if (current === undefined) return;
+      if (nowMs() >= expiresAt) {
+        evictAndDisconnect(socketId, "expired");
+      } else {
+        scheduleExpiry(socketId, expiresAt);
+      }
+    }, delay);
+    if (typeof timer.unref === "function") {
+      timer.unref();
+    }
+    entry.expiryTimer = timer;
+  }
+
   io.use((socket, next) => {
     void (async () => {
       const token = socket.handshake.auth.token;
@@ -94,6 +180,14 @@ export function attachSignaling(io: ServerLike, deps: SignalingDeps): void {
       const user = await deps.authenticator(token).catch(() => undefined);
       if (user === undefined) {
         deps.audit?.access({
+          eventType: "auth-rejected",
+          reason: "invalid-token",
+        });
+        return next(new Error("unauthenticated"));
+      }
+      if (user.expiresAt !== undefined && nowMs() >= user.expiresAt) {
+        deps.audit?.access({
+          actorEmail: user.email,
           eventType: "auth-rejected",
           reason: "invalid-token",
         });
@@ -121,12 +215,28 @@ export function attachSignaling(io: ServerLike, deps: SignalingDeps): void {
       socket.disconnect(true);
       return;
     }
+    if (user.expiresAt !== undefined && nowMs() >= user.expiresAt) {
+      socket.disconnect(true);
+      return;
+    }
+
     const sender: Sender = {
       socketId: socket.id,
       peerId: (deps.newPeerId ?? newPeerId)(),
       email: user.email,
     };
     deps.registry.add(socket);
+
+    const emailKey = normalizeEmail(user.email);
+    const bucket = socketsByEmail.get(emailKey) ?? new Set<string>();
+    bucket.add(socket.id);
+    socketsByEmail.set(emailKey, bucket);
+    activeSockets.set(socket.id, { socket, user });
+
+    if (user.expiresAt !== undefined) {
+      scheduleExpiry(socket.id, user.expiresAt);
+      if (!activeSockets.has(socket.id)) return;
+    }
 
     // One message at a time per socket, so an `await` in one handler can never
     // reorder it behind the next message.
@@ -142,6 +252,11 @@ export function attachSignaling(io: ServerLike, deps: SignalingDeps): void {
 
     socket.on(SIGNALING_EVENT, (raw: unknown) => {
       enqueue(async () => {
+        if (!activeSockets.has(socket.id)) return;
+        if (user.expiresAt !== undefined && nowMs() >= user.expiresAt) {
+          evictAndDisconnect(socket.id, "expired");
+          return;
+        }
         if (
           !deps.socketLimiter.allow(socket.id) ||
           !deps.userLimiter.allow(user.email)
@@ -179,6 +294,7 @@ export function attachSignaling(io: ServerLike, deps: SignalingDeps): void {
               type: "room-error",
               code: "forbidden",
             });
+            evictAndDisconnect(socket.id, "revoked");
             return;
           }
         }
@@ -187,6 +303,7 @@ export function attachSignaling(io: ServerLike, deps: SignalingDeps): void {
     });
 
     socket.on("disconnect", () => {
+      unregisterSocket(socket.id);
       enqueue(() => {
         deps.rooms.disconnect(socket.id);
         deps.registry.remove(socket.id);
@@ -194,4 +311,30 @@ export function attachSignaling(io: ServerLike, deps: SignalingDeps): void {
       });
     });
   });
+
+  return {
+    async revokeEmail(email: string): Promise<void> {
+      const bucket = socketsByEmail.get(normalizeEmail(email));
+      if (bucket === undefined) return;
+      for (const socketId of [...bucket]) {
+        const entry = activeSockets.get(socketId);
+        if (entry === undefined) continue;
+        const allowed = await isAuthorized(entry.user, deps.allowlist).catch(
+          () => false,
+        );
+        if (!allowed) {
+          evictAndDisconnect(socketId, "revoked");
+        }
+      }
+    },
+
+    disconnectExpired(): void {
+      const now = nowMs();
+      for (const [socketId, entry] of [...activeSockets]) {
+        if (entry.user.expiresAt !== undefined && now >= entry.user.expiresAt) {
+          evictAndDisconnect(socketId, "expired");
+        }
+      }
+    },
+  };
 }

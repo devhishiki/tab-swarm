@@ -1,5 +1,5 @@
 import type { ServerMessage } from "@tab-swarm/shared";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Authenticator } from "./auth.js";
 import { RateLimiter } from "./rate-limit.js";
 import { createInMemoryRepository } from "./repository.js";
@@ -88,21 +88,36 @@ class FakeServer implements ServerLike {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 describe("Socket.io signaling wiring", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const authenticator: Authenticator = async (token) => {
     if (token === "host-token")
       return { email: "host@example.com", admin: false };
     if (token === "guest-token")
       return { email: "guest@example.com", admin: false };
+    if (token === "admin-token")
+      return { email: "admin@example.com", admin: true };
+    if (token === "short-lived-token")
+      return {
+        email: "guest@example.com",
+        admin: false,
+        expiresAt: 1_700_000_050_000,
+      };
     return undefined;
   };
 
-  function setup(limits = { socketLimit: 10, userLimit: 20 }) {
+  function setup(
+    limits = { socketLimit: 10, userLimit: 20 },
+    nowMs: () => number = () => 1_700_000_000_000,
+  ) {
     const repo = createInMemoryRepository();
     const registry = new SocketRegistry();
     const rooms = new RoomService(repo.rooms, registry.send);
     const server = new FakeServer();
     let seq = 0;
-    attachSignaling(server, {
+    const controller = attachSignaling(server, {
       registry,
       rooms,
       authenticator,
@@ -110,8 +125,9 @@ describe("Socket.io signaling wiring", () => {
       socketLimiter: new RateLimiter(limits.socketLimit, 60_000),
       userLimiter: new RateLimiter(limits.userLimit, 60_000),
       newPeerId: () => `peer-${++seq}`,
+      nowMs,
     });
-    return { repo, rooms, server };
+    return { repo, rooms, server, controller };
   }
 
   it("rejects unauthenticated and non-allowlisted sockets at handshake (fail-closed)", async () => {
@@ -178,7 +194,7 @@ describe("Socket.io signaling wiring", () => {
       code: "rate-limited",
     });
 
-    // Revoking allowlist blocks create-room on already-connected socket
+    // Revoking allowlist blocks create-room on already-connected socket and disconnects it
     const guestSock = new FakeSocket("sg", { auth: { token: "guest-token" } });
     await server.connect(guestSock);
     await repo.allowlist.remove("guest@example.com");
@@ -188,5 +204,123 @@ describe("Socket.io signaling wiring", () => {
       type: "room-error",
       code: "forbidden",
     });
+    expect(guestSock.disconnected).toBe(true);
+  });
+
+  it("immediately disconnects and evicts active room participants on allowlist removal", async () => {
+    const { repo, rooms, server, controller } = setup();
+    await repo.allowlist.add("host@example.com");
+    await repo.allowlist.add("guest@example.com");
+
+    const hostSock = new FakeSocket("sh", { auth: { token: "host-token" } });
+    const guestSock = new FakeSocket("sg", { auth: { token: "guest-token" } });
+    const adminSock = new FakeSocket("sa", { auth: { token: "admin-token" } });
+    await server.connect(hostSock);
+    await server.connect(guestSock);
+    await server.connect(adminSock);
+
+    hostSock.trigger(SIGNALING_EVENT, { type: "create-room" });
+    await flush();
+    const created = hostSock.messages().find((m) => m.type === "room-created");
+    expect(created?.type).toBe("room-created");
+    const roomId = created?.type === "room-created" ? created.roomId : "";
+
+    guestSock.trigger(SIGNALING_EVENT, { type: "join-room", roomId });
+    await flush();
+    hostSock.trigger(SIGNALING_EVENT, {
+      type: "approve-guest",
+      roomId,
+      guestPeerId: "peer-2",
+    });
+    await flush();
+    expect(rooms.summaries()[0]?.guestCount).toBe(1);
+
+    // Revoking guest from allowlist immediately evicts guest and notifies host
+    await repo.allowlist.remove("guest@example.com");
+    await controller.revokeEmail("guest@example.com");
+    expect(guestSock.disconnected).toBe(true);
+    expect(guestSock.messages().at(-1)).toEqual({
+      type: "room-closed",
+      roomId,
+      reason: "revoked",
+    });
+    expect(hostSock.messages().at(-1)).toEqual({
+      type: "leave-room",
+      roomId,
+      fromPeerId: "peer-2",
+    });
+    expect(rooms.summaries()[0]?.guestCount).toBe(0);
+
+    // Removing an admin email from allowlist does not disconnect admin sockets
+    await controller.revokeEmail("admin@example.com");
+    expect(adminSock.disconnected).toBe(false);
+
+    // Revoking host closes the room and disconnects host
+    await repo.allowlist.remove("host@example.com");
+    await controller.revokeEmail("host@example.com");
+    expect(hostSock.disconnected).toBe(true);
+    expect(hostSock.messages().at(-1)).toEqual({
+      type: "room-closed",
+      roomId,
+      reason: "revoked",
+    });
+    expect(rooms.summaries()).toHaveLength(0);
+  });
+
+  it("evicts and disconnects active sockets immediately upon token exp expiration", async () => {
+    vi.useFakeTimers();
+    let now = 1_700_000_000_000;
+    const { repo, rooms, server } = setup(
+      { socketLimit: 10, userLimit: 20 },
+      () => now,
+    );
+    await repo.allowlist.add("host@example.com");
+    await repo.allowlist.add("guest@example.com");
+
+    const hostSock = new FakeSocket("sh", { auth: { token: "host-token" } });
+    const guestSock = new FakeSocket("sg", {
+      auth: { token: "short-lived-token" },
+    });
+    await server.connect(hostSock);
+    await server.connect(guestSock);
+
+    hostSock.trigger(SIGNALING_EVENT, { type: "create-room" });
+    await vi.advanceTimersByTimeAsync(0);
+    const created = hostSock.messages().find((m) => m.type === "room-created");
+    const roomId = created?.type === "room-created" ? created.roomId : "";
+
+    guestSock.trigger(SIGNALING_EVENT, { type: "join-room", roomId });
+    await vi.advanceTimersByTimeAsync(0);
+    hostSock.trigger(SIGNALING_EVENT, {
+      type: "approve-guest",
+      roomId,
+      guestPeerId: "peer-2",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Advance past token exp (50s)
+    now = 1_700_000_050_000;
+    await vi.advanceTimersByTimeAsync(50_000);
+
+    expect(guestSock.disconnected).toBe(true);
+    expect(guestSock.messages().at(-1)).toEqual({
+      type: "room-closed",
+      roomId,
+      reason: "expired",
+    });
+    expect(hostSock.messages().at(-1)).toEqual({
+      type: "leave-room",
+      roomId,
+      fromPeerId: "peer-2",
+    });
+    expect(rooms.summaries()[0]?.guestCount).toBe(0);
+
+    // Already-expired token is rejected at handshake
+    const expiredSock = new FakeSocket("se", {
+      auth: { token: "short-lived-token" },
+    });
+    expect((await server.connect(expiredSock))?.message).toBe(
+      "unauthenticated",
+    );
   });
 });
