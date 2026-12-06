@@ -327,7 +327,13 @@ export function createHostGuardrails(deps: HostGuardrailsDeps) {
     panicLocked = false;
     rateLimiter.clear();
 
-    await deps.debugger.attach({ tabId: params.tabId }, "1.3");
+    try {
+      await deps.debugger.attach({ tabId: params.tabId }, "1.3");
+    } catch (err) {
+      pinnedTabId = null;
+      pinnedOrigin = null;
+      throw err;
+    }
     debuggerAttached = true;
 
     try {

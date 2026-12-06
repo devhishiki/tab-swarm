@@ -159,12 +159,33 @@ export function OffscreenApp({
               state: snapshot,
             });
           })().catch((err: unknown) => {
+            const errorMsg =
+              err instanceof Error
+                ? err.message
+                : "Failed to start host capture.";
+            setStatus("error");
+            if (runtime?.sendMessage) {
+              void runtime
+                .sendMessage({
+                  type: "offscreen-status",
+                  status: "error",
+                  roomId: null,
+                  hostPeerId: null,
+                  connectionStatus: "error",
+                  encryptionStatus: {
+                    media: "inactive",
+                    dataChannel: "inactive",
+                  },
+                  connectedPeers: 0,
+                  pendingJoinRequests: [],
+                  originLocked: false,
+                  error: errorMsg,
+                })
+                .catch(() => undefined);
+            }
             sendResponse({
               ok: false,
-              error:
-                err instanceof Error
-                  ? err.message
-                  : "Failed to start host capture.",
+              error: errorMsg,
             });
           });
           return true;

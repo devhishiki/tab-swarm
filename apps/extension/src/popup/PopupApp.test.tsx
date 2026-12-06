@@ -649,4 +649,275 @@ describe("PopupApp host-start error handling", () => {
 
     offscreen.unmount();
   });
+
+  it("detaches chrome.debugger when Start Offscreen Host fails on unreachable signaling server", async () => {
+    const listeners: Array<
+      (
+        message: ExtensionRuntimeMessage,
+        sender: chrome.runtime.MessageSender,
+        sendResponse: (resp: ExtensionRuntimeResponse) => void,
+      ) => boolean | undefined
+    > = [];
+    const dbgAttach = vi.fn(async () => {});
+    const dbgDetach = vi.fn(async () => {});
+
+    const sessionStorage = setupSignedInStorage();
+
+    (globalThis as { chrome?: unknown }).chrome = {
+      storage: {
+        session: sessionStorage,
+      },
+      offscreen: {
+        hasDocument: async () => true,
+        createDocument: async () => {},
+      },
+      tabs: {
+        query: async () => [{ id: 42, url: "https://app.example.com/ide" }],
+        get: async (tabId: number) => ({
+          id: tabId,
+          url: "https://app.example.com/ide",
+          width: 1280,
+          height: 720,
+        }),
+        onUpdated: {
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+        },
+      },
+      debugger: {
+        attach: dbgAttach,
+        detach: dbgDetach,
+        sendCommand: vi.fn(async () => ({})),
+        onEvent: {
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+        },
+        onDetach: {
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+        },
+      },
+      tabCapture: {
+        getMediaStreamId: vi.fn(async () => "stream-42"),
+      },
+      runtime: {
+        onMessage: {
+          addListener: (cb: (typeof listeners)[number]) => listeners.push(cb),
+          removeListener: vi.fn((cb: (typeof listeners)[number]) => {
+            const idx = listeners.indexOf(cb);
+            if (idx >= 0) listeners.splice(idx, 1);
+          }),
+        },
+        sendMessage: vi.fn(
+          async (
+            msg: ExtensionRuntimeMessage,
+          ): Promise<ExtensionRuntimeResponse | undefined> => {
+            return await new Promise((resolve) => {
+              let handledAsync = false;
+              let settled = false;
+              const sendResponse = (resp: ExtensionRuntimeResponse) => {
+                if (!settled) {
+                  settled = true;
+                  resolve(resp);
+                }
+              };
+              for (const listener of [...listeners]) {
+                const res = listener(
+                  msg,
+                  {} as chrome.runtime.MessageSender,
+                  sendResponse,
+                );
+                if (res === true) {
+                  handledAsync = true;
+                }
+              }
+              if (!handledAsync && !settled) {
+                settled = true;
+                resolve(undefined);
+              }
+            });
+          },
+        ),
+      },
+    };
+
+    const controller = createBackgroundController(
+      (globalThis as { chrome: BackgroundChromeApi }).chrome,
+    );
+    controller.register();
+
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(
+      new Error("connect ECONNREFUSED 127.0.0.1:8080"),
+    );
+
+    const offscreen = render(<OffscreenApp />);
+    render(<PopupApp config={TEST_CONFIG} />);
+
+    const startButton = await screen.findByRole("button", {
+      name: "Start Offscreen Host",
+    });
+    await waitFor(() => {
+      expect((startButton as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    fireEvent.click(startButton);
+
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      expect(
+        alerts.some((el) => el.textContent?.includes("ECONNREFUSED")),
+      ).toBe(true);
+    });
+
+    await waitFor(() => {
+      expect(dbgAttach).toHaveBeenCalledTimes(1);
+      expect(dbgDetach).toHaveBeenCalledTimes(1);
+      expect(dbgDetach).toHaveBeenCalledWith({ tabId: 42 });
+    });
+
+    expect(controller.guardrails?.getState()).toEqual({
+      active: false,
+      pinnedTabId: null,
+      pinnedOrigin: null,
+      debuggerAttached: false,
+      inputLocked: true,
+      originLocked: false,
+      panicLocked: false,
+    });
+    expect(controller.getState()).toMatchObject({
+      pinnedTabId: null,
+      pinnedOrigin: null,
+      offscreenStatus: "error",
+      roomId: null,
+      connectionStatus: "error",
+    });
+    expect(controller.getState().sessionError).toContain("ECONNREFUSED");
+    expect(
+      screen.getByRole("button", { name: "Start Offscreen Host" }),
+    ).toBeTruthy();
+
+    offscreen.unmount();
+  });
+
+  it("detaches chrome.debugger when ensure-offscreen fails after host-pin-tab", async () => {
+    const listeners: Array<
+      (
+        message: ExtensionRuntimeMessage,
+        sender: chrome.runtime.MessageSender,
+        sendResponse: (resp: ExtensionRuntimeResponse) => void,
+      ) => boolean | undefined
+    > = [];
+    const dbgAttach = vi.fn(async () => {});
+    const dbgDetach = vi.fn(async () => {});
+    const sessionStorage = setupSignedInStorage();
+
+    (globalThis as { chrome?: unknown }).chrome = {
+      storage: {
+        session: sessionStorage,
+      },
+      offscreen: {
+        hasDocument: async () => false,
+        createDocument: vi.fn(async () => {
+          throw new Error("Offscreen document creation blocked");
+        }),
+      },
+      tabs: {
+        query: async () => [{ id: 42, url: "https://app.example.com/ide" }],
+        get: async (tabId: number) => ({
+          id: tabId,
+          url: "https://app.example.com/ide",
+          width: 1280,
+          height: 720,
+        }),
+        onUpdated: {
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+        },
+      },
+      debugger: {
+        attach: dbgAttach,
+        detach: dbgDetach,
+        sendCommand: vi.fn(async () => ({})),
+        onEvent: {
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+        },
+        onDetach: {
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+        },
+      },
+      tabCapture: {
+        getMediaStreamId: vi.fn(async () => "stream-42"),
+      },
+      runtime: {
+        onMessage: {
+          addListener: (cb: (typeof listeners)[number]) => listeners.push(cb),
+          removeListener: vi.fn((cb: (typeof listeners)[number]) => {
+            const idx = listeners.indexOf(cb);
+            if (idx >= 0) listeners.splice(idx, 1);
+          }),
+        },
+        sendMessage: vi.fn(
+          async (
+            msg: ExtensionRuntimeMessage,
+          ): Promise<ExtensionRuntimeResponse | undefined> => {
+            return await new Promise((resolve) => {
+              let handledAsync = false;
+              let settled = false;
+              const sendResponse = (resp: ExtensionRuntimeResponse) => {
+                if (!settled) {
+                  settled = true;
+                  resolve(resp);
+                }
+              };
+              for (const listener of [...listeners]) {
+                const res = listener(
+                  msg,
+                  {} as chrome.runtime.MessageSender,
+                  sendResponse,
+                );
+                if (res === true) {
+                  handledAsync = true;
+                }
+              }
+              if (!handledAsync && !settled) {
+                settled = true;
+                resolve(undefined);
+              }
+            });
+          },
+        ),
+      },
+    };
+
+    const controller = createBackgroundController(
+      (globalThis as { chrome: BackgroundChromeApi }).chrome,
+    );
+    controller.register();
+
+    render(<PopupApp config={TEST_CONFIG} />);
+
+    const startButton = await screen.findByRole("button", {
+      name: "Start Offscreen Host",
+    });
+    await waitFor(() => {
+      expect((startButton as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    fireEvent.click(startButton);
+
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain(
+        "Offscreen document creation blocked",
+      );
+    });
+
+    expect(dbgAttach).toHaveBeenCalledTimes(1);
+    expect(dbgDetach).toHaveBeenCalledTimes(1);
+    expect(dbgDetach).toHaveBeenCalledWith({ tabId: 42 });
+    expect(controller.guardrails?.getState().debuggerAttached).toBe(false);
+    expect(controller.getState().pinnedTabId).toBeNull();
+  });
 });

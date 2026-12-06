@@ -30,6 +30,7 @@ export type ExtensionRuntimeMessage =
   | { type: "reset-panic-lock" }
   | { type: "ensure-offscreen" }
   | { type: "host-pin-tab"; tabId: number; initialUrl?: string }
+  | { type: "host-unpin-tab" }
   | { type: "host-input-event"; guestPeerId: string; raw: string }
   | { type: "origin-lock"; reason: string }
   | {

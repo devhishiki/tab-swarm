@@ -272,6 +272,16 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
     }
     clearOriginLock();
     setSessionError(null);
+    let pinnedTab = false;
+    async function unpinHostTab() {
+      if (!pinnedTab || !globalThis.chrome?.runtime?.sendMessage) {
+        return;
+      }
+      pinnedTab = false;
+      await globalThis.chrome.runtime
+        .sendMessage({ type: "host-unpin-tab" })
+        .catch(() => undefined);
+    }
     try {
       const sessionStore = createAuthSessionStore(
         createChromeSessionStorageAdapter(),
@@ -306,7 +316,10 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
             setSessionError(pinResp.error);
             return;
           }
-          streamId = pinResp?.ok ? pinResp.streamId : undefined;
+          if (pinResp?.ok) {
+            pinnedTab = true;
+            streamId = pinResp.streamId;
+          }
         }
       }
 
@@ -314,6 +327,7 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
         type: "ensure-offscreen",
       })) as ExtensionRuntimeResponse | undefined;
       if (ensureResp && !ensureResp.ok) {
+        await unpinHostTab();
         setSessionError(ensureResp.error);
         return;
       }
@@ -325,18 +339,28 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
         ...(streamId !== undefined ? { streamId } : {}),
       })) as ExtensionRuntimeResponse | undefined;
       if (!startResp) {
+        await unpinHostTab();
         setSessionError("Offscreen host did not respond to start request.");
         return;
       }
       if (!startResp.ok) {
+        await unpinHostTab();
         if (startResp.state) {
           applySnapshot(startResp.state);
         }
         setSessionError(startResp.error);
         return;
       }
+      if (
+        startResp.state.offscreenStatus === "error" ||
+        startResp.state.connectionStatus === "error" ||
+        startResp.state.panicLocked
+      ) {
+        await unpinHostTab();
+      }
       applySnapshot(startResp.state);
     } catch (err) {
+      await unpinHostTab();
       setSessionError(
         err instanceof Error
           ? err.message

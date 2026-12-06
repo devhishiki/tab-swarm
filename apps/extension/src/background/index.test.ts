@@ -298,4 +298,92 @@ describe("background service worker controller", () => {
     expect(controller.getState().originLocked).toBe(false);
     expect(controller.getState().sessionError).toBeNull();
   });
+
+  it("detaches debugger and clears pinned tab when offscreen-status reports error without roomId", async () => {
+    const fake = createFakeBackgroundChrome();
+    const controller = createBackgroundController(fake.api);
+    controller.register();
+
+    const pin = await fake.dispatchMessage({
+      type: "host-pin-tab",
+      tabId: 42,
+      initialUrl: "https://app.example.com/ide",
+    });
+    expect(pin.ok).toBe(true);
+    expect(fake.dbgAttach).toHaveBeenCalledTimes(1);
+    expect(controller.guardrails?.getState().debuggerAttached).toBe(true);
+
+    await fake.dispatchMessage({
+      type: "offscreen-status",
+      status: "error",
+      roomId: null,
+      hostPeerId: null,
+      connectionStatus: "error",
+      encryptionStatus: { media: "inactive", dataChannel: "inactive" },
+      connectedPeers: 0,
+      error: "Failed to fetch ICE servers: connect ECONNREFUSED 127.0.0.1:8080",
+    });
+
+    expect(fake.dbgDetach).toHaveBeenCalledTimes(1);
+    expect(fake.dbgDetach).toHaveBeenCalledWith({ tabId: 42 });
+    expect(controller.guardrails?.getState()).toEqual({
+      active: false,
+      pinnedTabId: null,
+      pinnedOrigin: null,
+      debuggerAttached: false,
+      inputLocked: true,
+      originLocked: false,
+      panicLocked: false,
+    });
+    expect(controller.getState()).toMatchObject({
+      pinnedTabId: null,
+      pinnedOrigin: null,
+      offscreenStatus: "error",
+      roomId: null,
+      connectionStatus: "error",
+      sessionError:
+        "Failed to fetch ICE servers: connect ECONNREFUSED 127.0.0.1:8080",
+    });
+  });
+
+  it("detaches debugger if tabCapture.getMediaStreamId fails during host-pin-tab", async () => {
+    const fake = createFakeBackgroundChrome();
+    fake.getMediaStreamId.mockRejectedValueOnce(new Error("tabCapture denied"));
+    const controller = createBackgroundController(fake.api);
+    controller.register();
+
+    const pin = await fake.dispatchMessage({
+      type: "host-pin-tab",
+      tabId: 42,
+      initialUrl: "https://app.example.com/ide",
+    });
+
+    expect(pin).toEqual({ ok: false, error: "tabCapture denied" });
+    expect(fake.dbgAttach).toHaveBeenCalledTimes(1);
+    expect(fake.dbgDetach).toHaveBeenCalledTimes(1);
+    expect(fake.dbgDetach).toHaveBeenCalledWith({ tabId: 42 });
+    expect(controller.guardrails?.getState().debuggerAttached).toBe(false);
+    expect(controller.getState().pinnedTabId).toBeNull();
+    expect(controller.getState().pinnedOrigin).toBeNull();
+  });
+
+  it("detaches debugger and clears pinned tab on host-unpin-tab", async () => {
+    const fake = createFakeBackgroundChrome();
+    const controller = createBackgroundController(fake.api);
+    controller.register();
+
+    await fake.dispatchMessage({
+      type: "host-pin-tab",
+      tabId: 42,
+      initialUrl: "https://app.example.com/ide",
+    });
+    expect(controller.guardrails?.getState().debuggerAttached).toBe(true);
+
+    const res = await fake.dispatchMessage({ type: "host-unpin-tab" });
+    expect(res.ok).toBe(true);
+    expect(fake.dbgDetach).toHaveBeenCalledTimes(1);
+    expect(controller.guardrails?.getState().debuggerAttached).toBe(false);
+    expect(controller.getState().pinnedTabId).toBeNull();
+    expect(controller.getState().pinnedOrigin).toBeNull();
+  });
 });

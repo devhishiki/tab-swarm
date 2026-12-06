@@ -230,17 +230,25 @@ export function createBackgroundController(chromeApi: BackgroundChromeApi) {
                   ? { initialUrl: message.initialUrl }
                   : {}),
               });
+
+              let streamId: string | undefined;
+              try {
+                if (chromeApi.tabCapture?.getMediaStreamId) {
+                  streamId = await chromeApi.tabCapture.getMediaStreamId({
+                    targetTabId: message.tabId,
+                  });
+                }
+              } catch (err) {
+                await guardrails.stopSession();
+                state.pinnedTabId = null;
+                state.pinnedOrigin = null;
+                throw err;
+              }
+
               state.pinnedTabId = guardrailState.pinnedTabId;
               state.pinnedOrigin = guardrailState.pinnedOrigin;
               state.originLocked = false;
               state.sessionError = null;
-
-              let streamId: string | undefined;
-              if (chromeApi.tabCapture?.getMediaStreamId) {
-                streamId = await chromeApi.tabCapture.getMediaStreamId({
-                  targetTabId: message.tabId,
-                });
-              }
 
               sendResponse({
                 ok: true,
@@ -298,7 +306,23 @@ export function createBackgroundController(chromeApi: BackgroundChromeApi) {
               } else if (message.error === null && !state.originLocked) {
                 state.sessionError = null;
               }
+              if (
+                !state.panicLocked &&
+                message.roomId === null &&
+                (message.status === "error" || message.status === "idle")
+              ) {
+                void guardrails?.stopSession();
+                state.pinnedTabId = null;
+                state.pinnedOrigin = null;
+              }
             }
+            sendResponse({ ok: true, state: snapshot() });
+            return false;
+          }
+          case "host-unpin-tab": {
+            void guardrails?.stopSession();
+            state.pinnedTabId = null;
+            state.pinnedOrigin = null;
             sendResponse({ ok: true, state: snapshot() });
             return false;
           }
