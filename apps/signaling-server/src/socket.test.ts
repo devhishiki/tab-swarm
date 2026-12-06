@@ -1,4 +1,4 @@
-import type { ServerMessage } from "@tab-swarm/shared";
+import { MAX_SDP_BYTES, type ServerMessage } from "@tab-swarm/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Authenticator } from "./auth.js";
 import { RateLimiter } from "./rate-limit.js";
@@ -322,5 +322,61 @@ describe("Socket.io signaling wiring", () => {
     expect((await server.connect(expiredSock))?.message).toBe(
       "unauthenticated",
     );
+  });
+
+  it("relays a full 64 KB (MAX_SDP_BYTES) offer without disconnecting host and rejects 64 KB + 1 with room-error", async () => {
+    const { repo, rooms, server } = setup();
+    await repo.allowlist.add("host@example.com");
+    await repo.allowlist.add("guest@example.com");
+
+    const hostSock = new FakeSocket("sh", { auth: { token: "host-token" } });
+    const guestSock = new FakeSocket("sg", { auth: { token: "guest-token" } });
+    await server.connect(hostSock);
+    await server.connect(guestSock);
+
+    hostSock.trigger(SIGNALING_EVENT, { type: "create-room" });
+    await flush();
+    const created = hostSock.messages().find((m) => m.type === "room-created");
+    const roomId = created?.type === "room-created" ? created.roomId : "";
+
+    guestSock.trigger(SIGNALING_EVENT, { type: "join-room", roomId });
+    await flush();
+    hostSock.trigger(SIGNALING_EVENT, {
+      type: "approve-guest",
+      roomId,
+      guestPeerId: "peer-2",
+    });
+    await flush();
+
+    const maxSdp = "a".repeat(MAX_SDP_BYTES);
+    hostSock.trigger(SIGNALING_EVENT, {
+      type: "offer",
+      roomId,
+      toPeerId: "peer-2",
+      sdp: maxSdp,
+    });
+    await flush();
+
+    expect(hostSock.disconnected).toBe(false);
+    expect(guestSock.messages().at(-1)).toEqual({
+      type: "offer",
+      roomId,
+      fromPeerId: "peer-1",
+      sdp: maxSdp,
+    });
+
+    hostSock.trigger(SIGNALING_EVENT, {
+      type: "offer",
+      roomId,
+      toPeerId: "peer-2",
+      sdp: "a".repeat(MAX_SDP_BYTES + 1),
+    });
+    await flush();
+    expect(hostSock.disconnected).toBe(false);
+    expect(hostSock.messages().at(-1)).toEqual({
+      type: "room-error",
+      code: "invalid-message",
+    });
+    expect(rooms.summaries()).toHaveLength(1);
   });
 });

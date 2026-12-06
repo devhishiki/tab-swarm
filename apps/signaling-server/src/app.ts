@@ -1,4 +1,5 @@
 import cors from "@fastify/cors";
+import { MAX_SDP_BYTES } from "@tab-swarm/shared";
 import Fastify, {
   type FastifyInstance,
   type FastifyServerOptions,
@@ -25,8 +26,15 @@ import {
   SocketRegistry,
 } from "./socket.js";
 
-/** Socket.io `maxHttpBufferSize`: no client message may exceed 64 KB. */
-export const MAX_SOCKET_BUFFER_BYTES = 64 * 1024;
+/**
+ * Headroom above `MAX_SDP_BYTES` for Socket.io packet framing, JSON envelope
+ * fields (`type`, `roomId`, `toPeerId`), and JSON escaping of SDP newlines.
+ */
+export const SOCKET_ENVELOPE_HEADROOM_BYTES = 4 * 1024;
+
+/** Socket.io `maxHttpBufferSize`: bounded 64 KB SDP payload + envelope headroom. */
+export const MAX_SOCKET_BUFFER_BYTES =
+  MAX_SDP_BYTES + SOCKET_ENVELOPE_HEADROOM_BYTES;
 
 export type RateLimitConfig = {
   windowMs: number;

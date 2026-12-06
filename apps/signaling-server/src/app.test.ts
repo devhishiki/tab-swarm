@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { MAX_PEER_ID_LENGTH, MAX_SDP_BYTES } from "@tab-swarm/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type App, createApp, MAX_SOCKET_BUFFER_BYTES } from "./app.js";
 import type { Authenticator } from "./auth.js";
@@ -105,9 +106,18 @@ describe("signaling-server HTTP & Socket.io app", () => {
     });
     expect(allowed.statusCode).toBe(200);
 
-    // Socket.io configuration: 64 KB buffer cap + exact origin allowRequest
+    // Socket.io configuration: 64 KB SDP + envelope headroom + exact origin allowRequest
     const engineOpts = io.engine.opts;
     expect(engineOpts.maxHttpBufferSize).toBe(MAX_SOCKET_BUFFER_BYTES);
+    const maxOfferPacket = `42["message",${JSON.stringify({
+      type: "offer",
+      roomId: "3b241101-e2bb-4255-8caf-4136c566a962",
+      toPeerId: "p".repeat(MAX_PEER_ID_LENGTH),
+      sdp: "a".repeat(MAX_SDP_BYTES),
+    })}]`;
+    expect(Buffer.byteLength(maxOfferPacket, "utf8")).toBeLessThanOrEqual(
+      engineOpts.maxHttpBufferSize ?? 0,
+    );
     const checkOrigin = (origin?: string) =>
       new Promise<boolean>((resolve) => {
         engineOpts.allowRequest?.(
