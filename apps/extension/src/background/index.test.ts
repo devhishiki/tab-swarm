@@ -210,4 +210,34 @@ describe("background service worker controller", () => {
     });
     expect(blockedPaste).toEqual({ ok: false, error: "disallowed-input" });
   });
+
+  it("re-engages Panic Lock on global command after resetting Panic Lock while idle", async () => {
+    const fake = createFakeBackgroundChrome();
+    const controller = createBackgroundController(fake.api);
+    controller.register();
+
+    for (const cb of fake.commandListeners) {
+      cb("panic-lock");
+    }
+    expect(controller.getState().panicLocked).toBe(true);
+    expect(controller.getState().offscreenStatus).toBe("locked");
+    expect(fake.sendMessage).toHaveBeenCalledTimes(1);
+
+    const reset = await fake.dispatchMessage({ type: "reset-panic-lock" });
+    expect(reset.ok).toBe(true);
+    expect(controller.getState().panicLocked).toBe(false);
+    expect(controller.getState().offscreenStatus).toBe("idle");
+
+    for (const cb of fake.commandListeners) {
+      cb("panic-lock");
+    }
+    expect(controller.getState().panicLocked).toBe(true);
+    expect(controller.getState().lastPanicSource).toBe("command");
+    expect(controller.getState().offscreenStatus).toBe("locked");
+    expect(fake.sendMessage).toHaveBeenCalledTimes(2);
+    expect(fake.sendMessage).toHaveBeenLastCalledWith({
+      type: "panic-lock",
+      source: "command",
+    });
+  });
 });

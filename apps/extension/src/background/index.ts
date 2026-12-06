@@ -193,6 +193,7 @@ export function createBackgroundController(chromeApi: BackgroundChromeApi) {
             return false;
           }
           case "reset-panic-lock": {
+            guardrails?.resetPanicLock();
             state.panicLocked = false;
             state.lastPanicSource = null;
             state.originLocked = false;

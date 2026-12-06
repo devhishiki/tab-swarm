@@ -241,4 +241,34 @@ describe("Host guardrails: pinned tab, Fail-Closed Origin Lock, and Panic Lock (
       ),
     ).toEqual({ accepted: false, reason: "disallowed-input" });
   });
+
+  it("allows Panic Lock to re-engage while idle after resetPanicLock", () => {
+    const fake = createFakeHostAdapters("https://app.example.com/");
+    const guardrails = createHostGuardrails({
+      debugger: fake.debuggerAdapter,
+      tabs: fake.tabsAdapter,
+      callbacks: {
+        onMuteOutgoingVideo: fake.onMuteOutgoingVideo,
+        onOriginLock: fake.onOriginLock,
+        onPanicLock: fake.onPanicLock,
+      },
+    });
+
+    guardrails.engagePanicLock("command");
+    expect(guardrails.getState().panicLocked).toBe(true);
+    expect(fake.onPanicLock).toHaveBeenCalledTimes(1);
+
+    // Repeated engage while still locked is ignored.
+    guardrails.engagePanicLock("command");
+    expect(fake.onPanicLock).toHaveBeenCalledTimes(1);
+
+    guardrails.resetPanicLock();
+    expect(guardrails.getState().panicLocked).toBe(false);
+    expect(guardrails.getState().inputLocked).toBe(true);
+
+    guardrails.engagePanicLock("command");
+    expect(guardrails.getState().panicLocked).toBe(true);
+    expect(fake.onPanicLock).toHaveBeenCalledTimes(2);
+    expect(fake.onPanicLock).toHaveBeenLastCalledWith("command");
+  });
 });

@@ -221,6 +221,11 @@ export function createHostGuardrails(deps: HostGuardrailsDeps) {
     deps.callbacks.onPanicLock(source);
   }
 
+  function resetPanicLock(): void {
+    panicLocked = false;
+    originLocked = false;
+  }
+
   const handleDebuggerEvent = (
     source: { tabId?: number },
     method: string,
@@ -391,6 +396,7 @@ export function createHostGuardrails(deps: HostGuardrailsDeps) {
     dispatchInput,
     engageOriginLock,
     engagePanicLock,
+    resetPanicLock,
     getState,
   };
 }
