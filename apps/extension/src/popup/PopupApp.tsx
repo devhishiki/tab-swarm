@@ -132,6 +132,11 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
         engagePanicLock(message.source);
         return;
       }
+      if (message.type === "origin-lock") {
+        setEncryptionStatus({ media: "inactive", dataChannel: "inactive" });
+        setSessionError(`Origin Lock engaged: ${message.reason}`);
+        return;
+      }
       if (message.type === "offscreen-status") {
         applySnapshot({
           panicLocked: message.status === "locked",
@@ -163,6 +168,8 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
     setAuthError,
     setAuthLoading,
     setAuthSession,
+    setEncryptionStatus,
+    setSessionError,
   ]);
 
   async function handleSignIn() {
@@ -247,6 +254,29 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
       }
 
       if (globalThis.chrome?.runtime?.sendMessage) {
+        let streamId: string | undefined;
+        if (globalThis.chrome?.tabs?.query) {
+          // Capture the target tabId and Origin once at session start; never re-queried dynamically.
+          const [initialTab] = await globalThis.chrome.tabs.query({
+            active: true,
+            currentWindow: true,
+          });
+          if (initialTab?.id !== undefined) {
+            const pinResp = (await globalThis.chrome.runtime.sendMessage({
+              type: "host-pin-tab",
+              tabId: initialTab.id,
+              ...(initialTab.url !== undefined
+                ? { initialUrl: initialTab.url }
+                : {}),
+            })) as ExtensionRuntimeResponse | undefined;
+            if (pinResp && !pinResp.ok) {
+              setSessionError(pinResp.error);
+              return;
+            }
+            streamId = pinResp?.ok ? pinResp.streamId : undefined;
+          }
+        }
+
         const ensureResp = (await globalThis.chrome.runtime.sendMessage({
           type: "ensure-offscreen",
         })) as ExtensionRuntimeResponse | undefined;
@@ -259,6 +289,7 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
           type: "host-start",
           signalingUrl: config.signalingUrl,
           token: session.token,
+          ...(streamId !== undefined ? { streamId } : {}),
         })) as ExtensionRuntimeResponse | undefined;
         if (startResp && !startResp.ok) {
           setSessionError(startResp.error);

@@ -26,6 +26,24 @@ function createFakeBackgroundChrome() {
     hasDoc = true;
   });
 
+  const dbgAttach = vi.fn(async () => {});
+  const dbgDetach = vi.fn(async () => {});
+  const dbgSendCommand = vi.fn(async () => ({}));
+  const dbgEventListeners: Array<
+    (source: { tabId?: number }, method: string, params?: unknown) => void
+  > = [];
+  const dbgDetachListeners: Array<
+    (source: { tabId?: number }, reason: string) => void
+  > = [];
+  const tabUpdatedListeners: Array<
+    (
+      tabId: number,
+      changeInfo: { url?: string },
+      tab?: { url?: string; width?: number; height?: number },
+    ) => void
+  > = [];
+  const getMediaStreamId = vi.fn(async () => "stream-id-123");
+
   const api: BackgroundChromeApi = {
     storage: {
       session: {
@@ -47,6 +65,34 @@ function createFakeBackgroundChrome() {
       hasDocument: async () => hasDoc,
       createDocument,
     },
+    debugger: {
+      attach: dbgAttach,
+      detach: dbgDetach,
+      sendCommand: dbgSendCommand,
+      onEvent: {
+        addListener: (cb) => dbgEventListeners.push(cb),
+        removeListener: () => {},
+      },
+      onDetach: {
+        addListener: (cb) => dbgDetachListeners.push(cb),
+        removeListener: () => {},
+      },
+    },
+    tabs: {
+      get: async (tabId) => ({
+        id: tabId,
+        url: "https://app.example.com/editor",
+        width: 1000,
+        height: 500,
+      }),
+      onUpdated: {
+        addListener: (cb) => tabUpdatedListeners.push(cb),
+        removeListener: () => {},
+      },
+    },
+    tabCapture: {
+      getMediaStreamId,
+    },
   };
 
   function dispatchMessage(
@@ -62,6 +108,10 @@ function createFakeBackgroundChrome() {
   return {
     api,
     commandListeners,
+    dbgAttach,
+    dbgDetach,
+    dbgSendCommand,
+    getMediaStreamId,
     dispatchMessage,
     setAccessLevel,
     sendMessage,
@@ -116,5 +166,48 @@ describe("background service worker controller", () => {
 
     const reset = await fake.dispatchMessage({ type: "reset-panic-lock" });
     expect(reset.ok && reset.state.panicLocked).toBe(false);
+  });
+
+  it("pins tabCapture/debugger and dispatches allowlisted host-input-event while blocking Paste", async () => {
+    const fake = createFakeBackgroundChrome();
+    const controller = createBackgroundController(fake.api);
+    controller.register();
+
+    const pin = await fake.dispatchMessage({
+      type: "host-pin-tab",
+      tabId: 55,
+      initialUrl: "https://app.example.com/editor",
+    });
+    expect(pin.ok).toBe(true);
+    if (pin.ok) {
+      expect(pin.streamId).toBe("stream-id-123");
+      expect(pin.state.pinnedTabId).toBe(55);
+    }
+    expect(fake.getMediaStreamId).toHaveBeenCalledWith({ targetTabId: 55 });
+    expect(fake.dbgAttach).toHaveBeenCalledWith({ tabId: 55 }, "1.3");
+
+    const allowed = await fake.dispatchMessage({
+      type: "host-input-event",
+      guestPeerId: "guest-1",
+      raw: JSON.stringify({ type: "mouse-move", x: 0.5, y: 0.5 }),
+    });
+    expect(allowed.ok).toBe(true);
+    expect(fake.dbgSendCommand).toHaveBeenLastCalledWith(
+      { tabId: 55 },
+      "Input.dispatchMouseEvent",
+      { type: "mouseMoved", x: 500, y: 250 },
+    );
+
+    const blockedPaste = await fake.dispatchMessage({
+      type: "host-input-event",
+      guestPeerId: "guest-1",
+      raw: JSON.stringify({
+        type: "key",
+        action: "down",
+        key: "v",
+        metaKey: true,
+      }),
+    });
+    expect(blockedPaste).toEqual({ ok: false, error: "disallowed-input" });
   });
 });

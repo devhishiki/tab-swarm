@@ -29,10 +29,14 @@ export type ExtensionRuntimeMessage =
   | { type: "panic-lock"; source: PanicLockSource }
   | { type: "reset-panic-lock" }
   | { type: "ensure-offscreen" }
+  | { type: "host-pin-tab"; tabId: number; initialUrl?: string }
+  | { type: "host-input-event"; guestPeerId: string; raw: string }
+  | { type: "origin-lock"; reason: string }
   | {
       type: "host-start";
       signalingUrl: string;
       token: string;
+      streamId?: string;
     }
   | { type: "host-stop" }
   | { type: "host-approve-guest"; guestPeerId: string }
@@ -53,6 +57,9 @@ export type ExtensionRuntimeMessage =
 export interface ExtensionStateSnapshot {
   panicLocked: boolean;
   lastPanicSource: PanicLockSource | null;
+  originLocked?: boolean;
+  pinnedTabId?: number | null;
+  pinnedOrigin?: string | null;
   offscreenStatus: OffscreenHostStatus;
   roomId: string | null;
   hostPeerId: string | null;
@@ -64,5 +71,5 @@ export interface ExtensionStateSnapshot {
 }
 
 export type ExtensionRuntimeResponse =
-  | { ok: true; state: ExtensionStateSnapshot }
+  | { ok: true; state: ExtensionStateSnapshot; streamId?: string }
   | { ok: false; error: string };

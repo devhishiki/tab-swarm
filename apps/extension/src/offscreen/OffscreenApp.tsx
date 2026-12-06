@@ -27,6 +27,27 @@ function toRuntimeSnapshot(
   };
 }
 
+async function acquireTabCaptureStream(
+  streamId: string,
+): Promise<MediaStream | undefined> {
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.mediaDevices?.getUserMedia
+  ) {
+    return undefined;
+  }
+  const constraints = {
+    audio: false,
+    video: {
+      mandatory: {
+        chromeMediaSource: "tab",
+        chromeMediaSourceId: streamId,
+      },
+    },
+  } as unknown as MediaStreamConstraints;
+  return navigator.mediaDevices.getUserMedia(constraints);
+}
+
 export interface OffscreenAppProps {
   hostMeshFactory?: typeof createHostMeshManager;
 }
@@ -44,6 +65,18 @@ export function OffscreenApp({
     const runtime = globalThis.chrome?.runtime;
 
     const mesh = hostMeshFactory({
+      onDataChannelMessage: (guestPeerId, data) => {
+        if (typeof data !== "string" || !runtime?.sendMessage) {
+          return;
+        }
+        void runtime
+          .sendMessage({
+            type: "host-input-event",
+            guestPeerId,
+            raw: data,
+          })
+          .catch(() => undefined);
+      },
       onStateChange: (snapshot) => {
         setStatus(snapshot.status);
         setRoomId(snapshot.roomId);
@@ -88,17 +121,28 @@ export function OffscreenApp({
 
       switch (message.type) {
         case "host-start": {
-          void mesh
-            .start({
+          void (async () => {
+            const mediaStream = message.streamId
+              ? await acquireTabCaptureStream(message.streamId)
+              : undefined;
+            await mesh.start({
               signalingUrl: message.signalingUrl,
               token: message.token,
-            })
-            .then(() => {
-              sendResponse({
-                ok: true,
-                state: toRuntimeSnapshot(mesh.getSnapshot()),
-              });
+              ...(mediaStream ? { mediaStream } : {}),
             });
+            sendResponse({
+              ok: true,
+              state: toRuntimeSnapshot(mesh.getSnapshot()),
+            });
+          })().catch((err: unknown) => {
+            sendResponse({
+              ok: false,
+              error:
+                err instanceof Error
+                  ? err.message
+                  : "Failed to start host capture.",
+            });
+          });
           return true;
         }
         case "host-stop": {
@@ -130,6 +174,18 @@ export function OffscreenApp({
           sendResponse({
             ok: true,
             state: toRuntimeSnapshot(mesh.getSnapshot()),
+          });
+          return false;
+        }
+        case "origin-lock": {
+          mesh.muteOutgoingTracks();
+          sendResponse({
+            ok: true,
+            state: {
+              ...toRuntimeSnapshot(mesh.getSnapshot()),
+              originLocked: true,
+              sessionError: message.reason,
+            },
           });
           return false;
         }

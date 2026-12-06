@@ -53,8 +53,12 @@ describe("OffscreenApp runtime messaging lifecycle", () => {
       });
     });
 
+    const muteOutgoingTracks = vi.fn();
+    let onDataChannelCb: HostMeshManagerDeps["onDataChannelMessage"];
+
     const fakeMeshFactory = vi.fn((deps: HostMeshManagerDeps = {}) => {
       onStateChangeCb = deps.onStateChange;
+      onDataChannelCb = deps.onDataChannelMessage;
       return {
         getSnapshot: () => ({
           status: "capturing" as const,
@@ -88,7 +92,7 @@ describe("OffscreenApp runtime messaging lifecycle", () => {
         rejectGuest: vi.fn(),
         kickGuest: vi.fn(),
         attachMediaStream: vi.fn(),
-        muteOutgoingTracks: vi.fn(),
+        muteOutgoingTracks,
         engagePanicLock,
         resetPanicLock: vi.fn(),
       };
@@ -128,6 +132,22 @@ describe("OffscreenApp runtime messaging lifecycle", () => {
         connectedPeers: 1,
       }),
     );
+
+    onDataChannelCb?.("guest-1", '{"type":"mouse-move","x":0.5,"y":0.5}');
+    expect(sentMessages).toContainEqual({
+      type: "host-input-event",
+      guestPeerId: "guest-1",
+      raw: '{"type":"mouse-move","x":0.5,"y":0.5}',
+    });
+
+    await new Promise<ExtensionRuntimeResponse>((resolve) => {
+      listeners[0]?.(
+        { type: "origin-lock", reason: "Cross-origin navigation." },
+        {} as chrome.runtime.MessageSender,
+        resolve,
+      );
+    });
+    expect(muteOutgoingTracks).toHaveBeenCalledTimes(1);
 
     await new Promise<ExtensionRuntimeResponse>((resolve) => {
       listeners[0]?.(
