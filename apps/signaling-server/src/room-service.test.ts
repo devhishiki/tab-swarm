@@ -275,4 +275,34 @@ describe("RoomService", () => {
       fromPeerId: guest1.peerId,
     });
   });
+
+  it("notifies host when a pending guest disconnects or leaves before approval", () => {
+    const h = makeHarness();
+    h.service.handle(host, { type: "create-room" });
+    const roomId = (h.lastFor(host.socketId) as { roomId: string }).roomId;
+
+    // Pending guest disconnects before approval
+    h.service.handle(guest1, { type: "join-room", roomId });
+    expect(h.service.summaries()[0]?.pendingCount).toBe(1);
+
+    h.service.disconnect(guest1.socketId);
+    expect(h.lastFor(host.socketId)).toEqual({
+      type: "leave-room",
+      roomId,
+      fromPeerId: guest1.peerId,
+    });
+    expect(h.service.summaries()[0]?.pendingCount).toBe(0);
+
+    // Pending guest explicitly leaves before approval
+    h.service.handle(guest2, { type: "join-room", roomId });
+    expect(h.service.summaries()[0]?.pendingCount).toBe(1);
+
+    h.service.handle(guest2, { type: "leave-room", roomId });
+    expect(h.lastFor(host.socketId)).toEqual({
+      type: "leave-room",
+      roomId,
+      fromPeerId: guest2.peerId,
+    });
+    expect(h.service.summaries()[0]?.pendingCount).toBe(0);
+  });
 });

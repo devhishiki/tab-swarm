@@ -379,4 +379,39 @@ describe("Socket.io signaling wiring", () => {
     });
     expect(rooms.summaries()).toHaveLength(1);
   });
+
+  it("notifies host when a pending guest socket disconnects before approval", async () => {
+    const { repo, rooms, server } = setup();
+    await repo.allowlist.add("host@example.com");
+    await repo.allowlist.add("guest@example.com");
+
+    const hostSock = new FakeSocket("sh", { auth: { token: "host-token" } });
+    const guestSock = new FakeSocket("sg", { auth: { token: "guest-token" } });
+    await server.connect(hostSock);
+    await server.connect(guestSock);
+
+    hostSock.trigger(SIGNALING_EVENT, { type: "create-room" });
+    await flush();
+    const created = hostSock.messages().find((m) => m.type === "room-created");
+    const roomId = created?.type === "room-created" ? created.roomId : "";
+
+    guestSock.trigger(SIGNALING_EVENT, { type: "join-room", roomId });
+    await flush();
+    expect(hostSock.messages().at(-1)).toEqual({
+      type: "join-request",
+      roomId,
+      guestPeerId: "peer-2",
+      guestEmail: "guest@example.com",
+    });
+    expect(rooms.summaries()[0]?.pendingCount).toBe(1);
+
+    guestSock.trigger("disconnect");
+    await flush();
+    expect(hostSock.messages().at(-1)).toEqual({
+      type: "leave-room",
+      roomId,
+      fromPeerId: "peer-2",
+    });
+    expect(rooms.summaries()[0]?.pendingCount).toBe(0);
+  });
 });

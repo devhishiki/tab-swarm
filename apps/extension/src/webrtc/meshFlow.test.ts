@@ -174,6 +174,12 @@ function createFakeSignalingHub() {
             code: "join-rejected",
             roomId,
           });
+        } else if (msg.type === "leave-room" && hostPeerId) {
+          sockets.get(hostPeerId)?.deliver({
+            type: "leave-room",
+            roomId,
+            fromPeerId: peerId,
+          });
         } else if (msg.type === "offer") {
           sockets.get(msg.toPeerId)?.deliver({
             type: "offer",
@@ -355,5 +361,48 @@ describe("Host 1-to-N WebRTC mesh & Guest RTCDataChannel flow", () => {
       media: "inactive",
       dataChannel: "inactive",
     });
+  });
+
+  it("removes pending join requests when a pending guest leaves before approval", async () => {
+    const hub = createFakeSignalingHub();
+    const iceServersMock = vi.fn(async () => [
+      { urls: ["stun:stun.example.com:3478"] },
+    ]);
+    const videoTrack = { enabled: true } as MediaStreamTrack;
+    const fakeMediaStream = {
+      getTracks: () => [videoTrack],
+      getVideoTracks: () => [videoTrack],
+    } as unknown as MediaStream;
+
+    const host = createHostMeshManager({
+      fetchIceServers: iceServersMock,
+      socketFactory: hub.socketFactory,
+      peerConnectionFactory: () => new FakePeerConnection(),
+    });
+    const guest = createGuestPeerManager({
+      fetchIceServers: iceServersMock,
+      socketFactory: hub.socketFactory,
+      peerConnectionFactory: () => new FakePeerConnection(),
+    });
+
+    await host.start({
+      signalingUrl: "https://signal.example.com",
+      token: "host-jwt",
+      mediaStream: fakeMediaStream,
+    });
+    await guest.join({
+      signalingUrl: "https://signal.example.com",
+      token: "guest-jwt",
+      roomId: hub.roomId,
+    });
+
+    expect(host.getSnapshot().pendingJoinRequests).toEqual([
+      { guestPeerId: "peer_2", guestEmail: "peer_2@example.com" },
+    ]);
+
+    guest.leave();
+    expect(host.getSnapshot().pendingJoinRequests).toEqual([]);
+
+    host.stop();
   });
 });

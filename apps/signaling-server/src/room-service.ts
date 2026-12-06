@@ -352,30 +352,22 @@ export class RoomService {
 
   private removeGuest(room: Room, socketId: string): void {
     this.socketRooms.delete(socketId);
-    for (const [peerId, guest] of room.guests) {
-      if (guest.socketId !== socketId) continue;
-      room.guests.delete(peerId);
-      this.send(room.host.socketId, {
-        type: "leave-room",
-        roomId: room.roomId,
-        fromPeerId: peerId,
-      });
-      this.audit.room({
-        actorEmail: guest.email,
-        roomId: room.roomId,
-        eventType: "room-left",
-      });
-      return;
-    }
-    for (const [peerId, guest] of room.pending) {
-      if (guest.socketId !== socketId) continue;
-      room.pending.delete(peerId);
-      this.audit.room({
-        actorEmail: guest.email,
-        roomId: room.roomId,
-        eventType: "room-left",
-      });
-      return;
+    for (const roster of [room.guests, room.pending]) {
+      for (const [peerId, guest] of roster) {
+        if (guest.socketId !== socketId) continue;
+        roster.delete(peerId);
+        this.send(room.host.socketId, {
+          type: "leave-room",
+          roomId: room.roomId,
+          fromPeerId: peerId,
+        });
+        this.audit.room({
+          actorEmail: guest.email,
+          roomId: room.roomId,
+          eventType: "room-left",
+        });
+        return;
+      }
     }
   }
 

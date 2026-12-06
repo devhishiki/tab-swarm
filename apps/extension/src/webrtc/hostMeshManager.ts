@@ -366,6 +366,9 @@ export function createHostMeshManager(deps: HostMeshManagerDeps = {}) {
       }
       case "leave-room": {
         if (msg.roomId !== roomId) return;
+        pendingJoinRequests = pendingJoinRequests.filter(
+          (req) => req.guestPeerId !== msg.fromPeerId,
+        );
         closePeer(msg.fromPeerId);
         emitState();
         return;

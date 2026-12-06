@@ -123,7 +123,7 @@ export const GuestJoinedSchema = z.strictObject({
   guestPeerId: PeerIdSchema,
 });
 
-/** Sent to the host when an approved guest leaves; `fromPeerId` is server-stamped. */
+/** Sent to the host when a guest (approved or pending) leaves; `fromPeerId` is server-stamped. */
 export const PeerLeftSchema = z.strictObject({
   type: z.literal("leave-room"),
   roomId: RoomIdSchema,
