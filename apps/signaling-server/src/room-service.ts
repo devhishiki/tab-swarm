@@ -5,6 +5,7 @@ import type {
   RoomErrorCode,
   ServerMessage,
 } from "@tab-swarm/shared";
+import { type AuditLogger, noopAuditLogger } from "./audit.js";
 import type { Room, RoomMember, RoomRepository } from "./repository.js";
 
 /** The authenticated connection a message came from. `peerId` is assigned by the server. */
@@ -46,6 +47,7 @@ export class RoomService {
     private readonly send: Send,
     private readonly maxGuests: number = DEFAULT_MAX_GUESTS,
     private readonly newRoomId: () => string = randomUUID,
+    private readonly audit: AuditLogger = noopAuditLogger,
   ) {}
 
   handle(sender: Sender, message: ClientMessage): void {
@@ -117,10 +119,14 @@ export class RoomService {
   }
 
   /** Close a room on behalf of an administrator. Returns false if there is no such room. */
-  closeRoom(roomId: string, reason: RoomClosedReason): boolean {
+  closeRoom(
+    roomId: string,
+    reason: RoomClosedReason,
+    actorEmail?: string,
+  ): boolean {
     const room = this.rooms.get(roomId);
     if (room === undefined) return false;
-    this.close(room, reason);
+    this.close(room, reason, undefined, actorEmail);
     return true;
   }
 
@@ -155,6 +161,11 @@ export class RoomService {
       roomId,
       hostPeerId: sender.peerId,
     });
+    this.audit.room({
+      actorEmail: sender.email,
+      roomId,
+      eventType: "room-created",
+    });
   }
 
   private joinRoom(sender: Sender, roomId: string): void {
@@ -178,6 +189,11 @@ export class RoomService {
       roomId,
       guestPeerId: sender.peerId,
       guestEmail: sender.email,
+    });
+    this.audit.room({
+      actorEmail: sender.email,
+      roomId,
+      eventType: "join-requested",
     });
   }
 
@@ -203,6 +219,16 @@ export class RoomService {
     };
     this.send(room.host.socketId, joined);
     this.send(guest.socketId, joined);
+    this.audit.room({
+      actorEmail: sender.email,
+      roomId,
+      eventType: "guest-approved",
+    });
+    this.audit.room({
+      actorEmail: guest.email,
+      roomId,
+      eventType: "guest-joined",
+    });
   }
 
   private rejectGuest(
@@ -224,6 +250,11 @@ export class RoomService {
       code: "join-rejected",
       roomId,
     });
+    this.audit.room({
+      actorEmail: sender.email,
+      roomId,
+      eventType: "guest-rejected",
+    });
   }
 
   private kickGuest(sender: Sender, roomId: string, guestPeerId: string): void {
@@ -240,6 +271,11 @@ export class RoomService {
       type: "room-closed",
       roomId,
       reason: "kicked",
+    });
+    this.audit.room({
+      actorEmail: sender.email,
+      roomId,
+      eventType: "guest-kicked",
     });
   }
 
@@ -297,10 +333,22 @@ export class RoomService {
         roomId: room.roomId,
         fromPeerId: peerId,
       });
+      this.audit.room({
+        actorEmail: guest.email,
+        roomId: room.roomId,
+        eventType: "room-left",
+      });
       return;
     }
     for (const [peerId, guest] of room.pending) {
-      if (guest.socketId === socketId) room.pending.delete(peerId);
+      if (guest.socketId !== socketId) continue;
+      room.pending.delete(peerId);
+      this.audit.room({
+        actorEmail: guest.email,
+        roomId: room.roomId,
+        eventType: "room-left",
+      });
+      return;
     }
   }
 
@@ -308,6 +356,7 @@ export class RoomService {
     room: Room,
     reason: RoomClosedReason,
     exceptSocketId?: string,
+    actorEmail?: string,
   ): void {
     const everyone = [
       room.host,
@@ -324,6 +373,11 @@ export class RoomService {
       });
     }
     this.rooms.delete(room.roomId);
+    this.audit.room({
+      actorEmail: actorEmail ?? room.host.email,
+      roomId: room.roomId,
+      eventType: "room-closed",
+    });
   }
 
   /** The room, if `sender` is its host; otherwise answers the sender with an error. */

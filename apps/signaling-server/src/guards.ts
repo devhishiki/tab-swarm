@@ -1,4 +1,5 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
+import type { AuditLogger } from "./audit.js";
 import {
   type AuthenticatedUser,
   type Authenticator,
@@ -27,6 +28,7 @@ export type GuardDeps = {
   authenticator: Authenticator;
   allowlist: AllowlistRepository;
   limiter: RateLimiter;
+  audit?: AuditLogger;
 };
 
 /** Fail-closed HTTP guards: every failure path denies, and no response echoes input. */
@@ -41,6 +43,10 @@ export function createGuards(deps: GuardDeps): Guards {
         ? undefined
         : await deps.authenticator(token).catch(() => undefined);
     if (user === undefined) {
+      deps.audit?.access({
+        eventType: "auth-rejected",
+        reason: "invalid-token",
+      });
       await reply.code(401).send({ error: "unauthorized" });
       return undefined;
     }
@@ -56,6 +62,11 @@ export function createGuards(deps: GuardDeps): Guards {
     async requireAdmin(request, reply) {
       const user = await authenticate(request, reply);
       if (user !== undefined && !user.admin) {
+        deps.audit?.access({
+          actorEmail: user.email,
+          eventType: "allowlist-rejected",
+          reason: "not-admin",
+        });
         await reply.code(403).send({ error: "forbidden" });
       }
     },
@@ -65,7 +76,14 @@ export function createGuards(deps: GuardDeps): Guards {
       const allowed = await isAuthorized(user, deps.allowlist).catch(
         () => false,
       );
-      if (!allowed) await reply.code(403).send({ error: "forbidden" });
+      if (!allowed) {
+        deps.audit?.access({
+          actorEmail: user.email,
+          eventType: "allowlist-rejected",
+          reason: "not-allowlisted",
+        });
+        await reply.code(403).send({ error: "forbidden" });
+      }
     },
   };
 }

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import type { AuditLogger } from "../audit.js";
 import type { Guards } from "../guards.js";
 import type { AllowlistRepository } from "../repository.js";
 import type { RoomService } from "../room-service.js";
@@ -13,6 +14,7 @@ export type RouteDeps = {
   rooms: RoomService;
   allowlist: AllowlistRepository;
   ice: IceConfig;
+  audit?: AuditLogger;
 };
 
 /** Every HTTP route is registered here, one module per feature. */

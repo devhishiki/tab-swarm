@@ -4,6 +4,12 @@ import Fastify, {
   type FastifyServerOptions,
 } from "fastify";
 import { Server } from "socket.io";
+import {
+  type AuditLogger,
+  createAuditLogger,
+  createPinoAuditLogger,
+  withSafeLoggerOptions,
+} from "./audit.js";
 import type { Authenticator } from "./auth.js";
 import type { ServerConfig } from "./config.js";
 import { createGuards } from "./guards.js";
@@ -41,6 +47,7 @@ export type AppOptions = {
   repository?: Repository;
   rateLimits?: RateLimitConfig;
   logger?: FastifyServerOptions["logger"];
+  audit?: AuditLogger;
 };
 
 export type App = {
@@ -54,7 +61,10 @@ export async function createApp(options: AppOptions): Promise<App> {
   const { config, authenticator } = options;
   const repository = options.repository ?? createInMemoryRepository();
   const limits = options.rateLimits ?? DEFAULT_RATE_LIMITS;
-  const app = Fastify({ logger: options.logger ?? false });
+  const app = Fastify({ logger: withSafeLoggerOptions(options.logger) });
+  const audit =
+    options.audit ??
+    (options.logger ? createPinoAuditLogger(app.log) : createAuditLogger());
 
   // Exact-origin allowlist for the API: a browser origin that is not listed is refused
   // before any route runs (requests without an Origin header are not browser calls and
@@ -66,6 +76,10 @@ export async function createApp(options: AppOptions): Promise<App> {
       request.url !== "/healthz" &&
       !isOriginAllowed(origin, config.allowedOrigins)
     ) {
+      audit.access({
+        eventType: "auth-rejected",
+        reason: "origin-not-allowed",
+      });
       await reply.code(403).send({ error: "origin-not-allowed" });
     }
   });
@@ -75,7 +89,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     allowedHeaders: ["Authorization", "Content-Type"],
   });
 
-  app.setErrorHandler(async (error, _request, reply) => {
+  app.setErrorHandler(async (error, request, reply) => {
     // Never echo error details (they can quote request content) back to the caller.
     const statusCode =
       typeof error === "object" &&
@@ -86,6 +100,9 @@ export async function createApp(options: AppOptions): Promise<App> {
         : undefined;
     const status =
       statusCode !== undefined && statusCode < 500 ? statusCode : 500;
+    if (status >= 500) {
+      request.log.error({ err: error }, "request-error");
+    }
     await reply
       .code(status)
       .send({ error: status < 500 ? "invalid-request" : "internal-error" });
@@ -96,6 +113,8 @@ export async function createApp(options: AppOptions): Promise<App> {
     repository.rooms,
     registry.send,
     config.maxGuests,
+    undefined,
+    audit,
   );
 
   registerRoutes(app, {
@@ -103,10 +122,12 @@ export async function createApp(options: AppOptions): Promise<App> {
       authenticator,
       allowlist: repository.allowlist,
       limiter: new RateLimiter(limits.httpLimit, limits.windowMs),
+      audit,
     }),
     rooms,
     allowlist: repository.allowlist,
     ice: config.ice,
+    audit,
   });
 
   const io = new Server(app.server, {
@@ -116,10 +137,17 @@ export async function createApp(options: AppOptions): Promise<App> {
     cors: { origin: config.allowedOrigins },
     // Exact Origin match; a handshake without an Origin header is refused.
     allowRequest: (request, callback) => {
-      callback(
-        null,
-        isOriginAllowed(request.headers.origin, config.allowedOrigins),
+      const allowed = isOriginAllowed(
+        request.headers.origin,
+        config.allowedOrigins,
       );
+      if (!allowed) {
+        audit.access({
+          eventType: "auth-rejected",
+          reason: "origin-not-allowed",
+        });
+      }
+      callback(null, allowed);
     },
   });
   // Socket.io's own typings are broader than the slice `attachSignaling` uses.
@@ -130,6 +158,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     allowlist: repository.allowlist,
     socketLimiter: new RateLimiter(limits.socketLimit, limits.windowMs),
     userLimiter: new RateLimiter(limits.userLimit, limits.windowMs),
+    audit,
   });
   app.addHook("onClose", async () => {
     await io.close();

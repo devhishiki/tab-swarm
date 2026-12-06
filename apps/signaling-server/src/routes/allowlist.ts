@@ -1,6 +1,7 @@
 import { MAX_EMAIL_LENGTH } from "@tab-swarm/shared";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import type { AuditLogger } from "../audit.js";
 import type { Guards } from "../guards.js";
 import type { AllowlistRepository } from "../repository.js";
 
@@ -13,7 +14,11 @@ const AddBodySchema = z.strictObject({ email: EmailSchema });
 /** Administrative allowlist management. Entries are stored lower-cased. */
 export function registerAllowlistRoutes(
   app: FastifyInstance,
-  deps: { guards: Guards; allowlist: AllowlistRepository },
+  deps: {
+    guards: Guards;
+    allowlist: AllowlistRepository;
+    audit?: AuditLogger;
+  },
 ): void {
   const preHandler = deps.guards.requireAdmin;
 
@@ -39,6 +44,11 @@ export function registerAllowlistRoutes(
       if (!(await deps.allowlist.remove(email.data))) {
         return reply.code(404).send({ error: "not-found" });
       }
+      deps.audit?.access({
+        actorEmail: email.data,
+        eventType: "access-revoked",
+        reason: "allowlist-removed",
+      });
       return reply.code(204).send();
     },
   );

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { parseClientMessage, type ServerMessage } from "@tab-swarm/shared";
+import type { AuditLogger } from "./audit.js";
 import {
   type AuthenticatedUser,
   type Authenticator,
@@ -55,6 +56,7 @@ export type SignalingDeps = {
   socketLimiter: RateLimiter;
   userLimiter: RateLimiter;
   newPeerId?: () => string;
+  audit?: AuditLogger;
 };
 
 function isUser(value: unknown): value is AuthenticatedUser {
@@ -82,13 +84,32 @@ export function attachSignaling(io: ServerLike, deps: SignalingDeps): void {
   io.use((socket, next) => {
     void (async () => {
       const token = socket.handshake.auth.token;
-      if (typeof token !== "string") return next(new Error("unauthenticated"));
+      if (typeof token !== "string") {
+        deps.audit?.access({
+          eventType: "auth-rejected",
+          reason: "invalid-token",
+        });
+        return next(new Error("unauthenticated"));
+      }
       const user = await deps.authenticator(token).catch(() => undefined);
-      if (user === undefined) return next(new Error("unauthenticated"));
+      if (user === undefined) {
+        deps.audit?.access({
+          eventType: "auth-rejected",
+          reason: "invalid-token",
+        });
+        return next(new Error("unauthenticated"));
+      }
       const allowed = await isAuthorized(user, deps.allowlist).catch(
         () => false,
       );
-      if (!allowed) return next(new Error("forbidden"));
+      if (!allowed) {
+        deps.audit?.access({
+          actorEmail: user.email,
+          eventType: "allowlist-rejected",
+          reason: "not-allowlisted",
+        });
+        return next(new Error("forbidden"));
+      }
       socket.data.user = user;
       next();
     })();
@@ -146,6 +167,14 @@ export function attachSignaling(io: ServerLike, deps: SignalingDeps): void {
             () => false,
           );
           if (!allowed) {
+            deps.audit?.access({
+              actorEmail: user.email,
+              ...(message.type === "join-room"
+                ? { roomId: message.roomId }
+                : {}),
+              eventType: "allowlist-rejected",
+              reason: "allowlist-removed",
+            });
             deps.registry.send(sender.socketId, {
               type: "room-error",
               code: "forbidden",

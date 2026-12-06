@@ -20,7 +20,7 @@ export function registerRoomRoutes(
       if (!roomId.success) {
         return reply.code(400).send({ error: "invalid-request" });
       }
-      if (!deps.rooms.closeRoom(roomId.data, "revoked")) {
+      if (!deps.rooms.closeRoom(roomId.data, "revoked", request.user?.email)) {
         return reply.code(404).send({ error: "not-found" });
       }
       return reply.code(204).send();
