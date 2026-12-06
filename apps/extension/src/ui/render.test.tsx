@@ -22,18 +22,40 @@ describe("Extension UI entrypoints", () => {
 
   it("renders ViewerApp with valid #room=<uuid> fragment and rejects invalid fragments", () => {
     const validUuid = "550e8400-e29b-41d4-a716-446655440000";
-    const validHtml = renderToStaticMarkup(
-      <ViewerApp initialHash={`#room=${validUuid}`} />,
+    const configuredHtml = renderToStaticMarkup(
+      <ViewerApp
+        initialHash={`#room=${validUuid}`}
+        config={{ signalingUrl: "http://localhost:8080", oidc: null }}
+      />,
     );
-    expect(validHtml).toContain(validUuid);
-    expect(validHtml).toContain("Waiting for host approval");
+    expect(configuredHtml).toContain(validUuid);
+    expect(configuredHtml).toContain("Waiting for host approval");
+
+    const unconfiguredHtml = renderToStaticMarkup(
+      <ViewerApp
+        initialHash={`#room=${validUuid}`}
+        config={{ signalingUrl: null, oidc: null }}
+      />,
+    );
+    expect(unconfiguredHtml).toContain(
+      "Signaling server URL is not configured (VITE_SIGNALING_URL).",
+    );
+    expect(unconfiguredHtml).not.toContain("Waiting for host approval");
 
     const invalidHtml = renderToStaticMarkup(
-      <ViewerApp initialHash="#room=invalid-id" />,
+      <ViewerApp
+        initialHash="#room=invalid-id"
+        config={{ signalingUrl: "http://localhost:8080", oidc: null }}
+      />,
     );
     expect(invalidHtml).toContain("Invalid room ID in URL fragment");
 
-    const emptyHtml = renderToStaticMarkup(<ViewerApp initialHash="" />);
+    const emptyHtml = renderToStaticMarkup(
+      <ViewerApp
+        initialHash=""
+        config={{ signalingUrl: "http://localhost:8080", oidc: null }}
+      />,
+    );
     expect(emptyHtml).toContain("No room selected");
   });
 });

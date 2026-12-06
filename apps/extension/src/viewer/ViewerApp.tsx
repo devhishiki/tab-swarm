@@ -45,6 +45,15 @@ export function ViewerApp({
     setSessionError,
   } = useExtensionStore();
 
+  const configurationError = !config.signalingUrl
+    ? "Signaling server URL is not configured (VITE_SIGNALING_URL)."
+    : null;
+  const activeError = configurationError ?? sessionError;
+  const displayConnectionStatus =
+    activeError && connectionStatus === "disconnected"
+      ? "error"
+      : connectionStatus;
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const guestRef = useRef<ReturnType<typeof createGuestPeerManager> | null>(
     null,
@@ -58,21 +67,26 @@ export function ViewerApp({
       const next = parseRoomFragment(window.location.hash);
       setRoomId(next.roomId);
       setFragmentError(next.error);
+      setSessionError(null);
     };
     window.addEventListener("hashchange", handleHashChange);
     return () => {
       window.removeEventListener("hashchange", handleHashChange);
     };
-  }, []);
+  }, [setSessionError]);
 
   useEffect(() => {
     if (!roomId || !config.signalingUrl) {
       return;
     }
     if (!globalThis.chrome?.storage?.session) {
+      setSessionError(
+        "chrome.storage.session is unavailable; open the viewer inside the extension and sign in via the popup.",
+      );
       return;
     }
 
+    setSessionError(null);
     let cancelled = false;
     const manager = guestPeerFactory({
       onStateChange: (snapshot) => {
@@ -140,6 +154,7 @@ export function ViewerApp({
       return;
     }
     setFragmentError(null);
+    setSessionError(null);
     setRoomId(parsed.data);
     if (typeof window !== "undefined") {
       window.location.hash = `room=${encodeURIComponent(parsed.data)}`;
@@ -198,7 +213,7 @@ export function ViewerApp({
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="rounded-md bg-slate-800 px-2.5 py-1 text-slate-200">
-            Status: {connectionStatus}
+            Status: {displayConnectionStatus}
           </span>
           <span className="rounded-md bg-slate-800 px-2.5 py-1 text-slate-200">
             Media: {encryptionStatus.media.toUpperCase()}
@@ -220,6 +235,15 @@ export function ViewerApp({
           className="rounded-lg border border-rose-500/40 bg-rose-950/60 p-3 text-sm text-rose-200"
         >
           {fragmentError}
+        </div>
+      )}
+
+      {configurationError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-rose-500/40 bg-rose-950/60 p-3 text-sm text-rose-200"
+        >
+          {configurationError}
         </div>
       )}
 
@@ -257,8 +281,12 @@ export function ViewerApp({
               <track kind="captions" />
             </video>
             {connectionStatus !== "connected" && (
-              <p className="pointer-events-none absolute text-sm text-slate-400">
-                Waiting for host approval and WebRTC video stream...
+              <p className="pointer-events-none absolute px-4 text-center text-sm text-slate-400">
+                {panicLocked
+                  ? "Panic Lock engaged. Remote input and video stream are halted."
+                  : activeError || connectionStatus === "error"
+                    ? "Unable to connect to room."
+                    : "Waiting for host approval and WebRTC video stream..."}
               </p>
             )}
           </div>
