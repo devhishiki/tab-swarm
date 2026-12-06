@@ -111,6 +111,10 @@ export function createBackgroundController(chromeApi: BackgroundChromeApi) {
             onOriginLock: (reason) => {
               state.originLocked = true;
               state.sessionError = reason;
+              state.encryptionStatus = {
+                ...state.encryptionStatus,
+                media: "inactive",
+              };
               broadcast({ type: "origin-lock", reason });
             },
             onPanicLock: (source) => {
@@ -197,6 +201,7 @@ export function createBackgroundController(chromeApi: BackgroundChromeApi) {
             state.panicLocked = false;
             state.lastPanicSource = null;
             state.originLocked = false;
+            state.sessionError = null;
             if (state.offscreenStatus === "locked") {
               state.offscreenStatus = "idle";
             }
@@ -280,13 +285,18 @@ export function createBackgroundController(chromeApi: BackgroundChromeApi) {
               state.hostPeerId = message.hostPeerId ?? state.hostPeerId;
               state.connectionStatus =
                 message.connectionStatus ?? state.connectionStatus;
-              state.encryptionStatus =
+              const incomingEncryption =
                 message.encryptionStatus ?? state.encryptionStatus;
+              state.encryptionStatus = state.originLocked
+                ? { ...incomingEncryption, media: "inactive" }
+                : incomingEncryption;
               state.connectedPeers = message.connectedPeers;
               state.pendingJoinRequests =
                 message.pendingJoinRequests ?? state.pendingJoinRequests;
-              if (message.error !== undefined) {
+              if (message.error) {
                 state.sessionError = message.error;
+              } else if (message.error === null && !state.originLocked) {
+                state.sessionError = null;
               }
             }
             sendResponse({ ok: true, state: snapshot() });
@@ -310,6 +320,8 @@ export function createBackgroundController(chromeApi: BackgroundChromeApi) {
             void guardrails?.stopSession();
             state.pinnedTabId = null;
             state.pinnedOrigin = null;
+            state.originLocked = false;
+            state.sessionError = null;
             return false;
           }
           case "host-start":

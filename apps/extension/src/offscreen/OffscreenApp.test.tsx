@@ -140,6 +140,27 @@ describe("OffscreenApp runtime messaging lifecycle", () => {
       raw: '{"type":"mouse-move","x":0.5,"y":0.5}',
     });
 
+    let originLockSnapshot = false;
+    onStateChangeCb = ((orig) => (snap) => {
+      orig?.(snap);
+    })(onStateChangeCb);
+    const prevMute = muteOutgoingTracks.getMockImplementation();
+    muteOutgoingTracks.mockImplementation(() => {
+      prevMute?.();
+      originLockSnapshot = true;
+      onStateChangeCb?.({
+        status: "capturing",
+        roomId,
+        hostPeerId: "host-1",
+        connectionStatus: "connected",
+        encryptionStatus: { media: "inactive", dataChannel: "dtls" },
+        connectedPeers: 1,
+        pendingJoinRequests: [],
+        error: null,
+        panicLocked: false,
+      });
+    });
+
     await new Promise<ExtensionRuntimeResponse>((resolve) => {
       listeners[0]?.(
         { type: "origin-lock", reason: "Cross-origin navigation." },
@@ -148,6 +169,14 @@ describe("OffscreenApp runtime messaging lifecycle", () => {
       );
     });
     expect(muteOutgoingTracks).toHaveBeenCalledTimes(1);
+    expect(originLockSnapshot).toBe(true);
+    expect(sentMessages).toContainEqual(
+      expect.objectContaining({
+        type: "offscreen-status",
+        originLocked: true,
+        error: "Cross-origin navigation.",
+      }),
+    );
 
     await new Promise<ExtensionRuntimeResponse>((resolve) => {
       listeners[0]?.(

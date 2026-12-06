@@ -108,6 +108,7 @@ function createFakeBackgroundChrome() {
   return {
     api,
     commandListeners,
+    dbgEventListeners,
     dbgAttach,
     dbgDetach,
     dbgSendCommand,
@@ -239,5 +240,62 @@ describe("background service worker controller", () => {
       type: "panic-lock",
       source: "command",
     });
+  });
+
+  it("preserves originLocked, sessionError, and muted media across offscreen-status until host-stop", async () => {
+    const fake = createFakeBackgroundChrome();
+    const controller = createBackgroundController(fake.api);
+    controller.register();
+
+    await fake.dispatchMessage({
+      type: "host-pin-tab",
+      tabId: 42,
+      initialUrl: "https://app.example.com/ide",
+    });
+
+    await fake.dispatchMessage({
+      type: "offscreen-status",
+      status: "capturing",
+      roomId: "550e8400-e29b-41d4-a716-446655440000",
+      hostPeerId: "host-1",
+      connectionStatus: "connected",
+      encryptionStatus: { media: "srtp", dataChannel: "dtls" },
+      connectedPeers: 1,
+      error: null,
+    });
+
+    for (const cb of fake.dbgEventListeners) {
+      cb({ tabId: 42 }, "Page.frameNavigated", {
+        frame: { url: "https://evil.example.net/phish" },
+      });
+    }
+
+    expect(controller.getState().originLocked).toBe(true);
+    expect(controller.getState().sessionError).toContain("Cross-origin");
+    expect(controller.getState().encryptionStatus.media).toBe("inactive");
+
+    // Subsequent offscreen-status from muteOutgoingTracks (with error: null) must not clear sessionError or unmute media.
+    await fake.dispatchMessage({
+      type: "offscreen-status",
+      status: "capturing",
+      roomId: "550e8400-e29b-41d4-a716-446655440000",
+      hostPeerId: "host-1",
+      connectionStatus: "connected",
+      encryptionStatus: { media: "srtp", dataChannel: "dtls" },
+      connectedPeers: 1,
+      error: null,
+    });
+
+    const snap = controller.getState();
+    expect(snap.originLocked).toBe(true);
+    expect(snap.sessionError).toContain("Cross-origin");
+    expect(snap.encryptionStatus.media).toBe("inactive");
+
+    // Stopping host resets originLocked and sessionError.
+    for (const listener of [fake.dispatchMessage]) {
+      void listener({ type: "host-stop" });
+    }
+    expect(controller.getState().originLocked).toBe(false);
+    expect(controller.getState().sessionError).toBeNull();
   });
 });

@@ -35,6 +35,7 @@ export interface ExtensionState {
 
   panicLocked: boolean;
   lastPanicSource: PanicLockSource | null;
+  originLocked: boolean;
 
   setAuthLoading: () => void;
   setAuthSigningIn: () => void;
@@ -53,6 +54,9 @@ export interface ExtensionState {
   addJoinRequest: (request: PendingJoinRequest) => void;
   removeJoinRequest: (guestPeerId: string) => void;
   setSessionError: (message: string | null) => void;
+
+  engageOriginLock: (reason: string) => void;
+  clearOriginLock: () => void;
 
   engagePanicLock: (source: PanicLockSource) => void;
   resetPanicLock: () => void;
@@ -77,6 +81,7 @@ export const INITIAL_EXTENSION_STATE = {
 
   panicLocked: false,
   lastPanicSource: null,
+  originLocked: false,
 };
 
 const extensionStateCreator: StateCreator<ExtensionState> = (set) => ({
@@ -154,10 +159,26 @@ const extensionStateCreator: StateCreator<ExtensionState> = (set) => ({
 
   setSessionError: (sessionError) => set({ sessionError }),
 
+  engageOriginLock: (reason) =>
+    set((state) => ({
+      originLocked: true,
+      encryptionStatus: {
+        ...state.encryptionStatus,
+        media: "inactive",
+      },
+      sessionError: reason,
+    })),
+
+  clearOriginLock: () =>
+    set({
+      originLocked: false,
+    }),
+
   engagePanicLock: (source) =>
     set({
       panicLocked: true,
       lastPanicSource: source,
+      originLocked: false,
       connectionStatus: "disconnected",
       encryptionStatus: {
         media: "inactive",
@@ -171,6 +192,8 @@ const extensionStateCreator: StateCreator<ExtensionState> = (set) => ({
     set({
       panicLocked: false,
       lastPanicSource: null,
+      originLocked: false,
+      sessionError: null,
     }),
 });
 

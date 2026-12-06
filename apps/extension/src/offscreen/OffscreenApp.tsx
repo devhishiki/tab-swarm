@@ -60,6 +60,7 @@ export function OffscreenApp({
   const [connectedPeers, setConnectedPeers] = useState(0);
 
   const meshRef = useRef<ReturnType<typeof createHostMeshManager> | null>(null);
+  const originLockReasonRef = useRef<string | null>(null);
 
   useEffect(() => {
     const runtime = globalThis.chrome?.runtime;
@@ -82,6 +83,10 @@ export function OffscreenApp({
         setRoomId(snapshot.roomId);
         setConnectedPeers(snapshot.connectedPeers);
 
+        const originLocked =
+          originLockReasonRef.current !== null && !snapshot.panicLocked;
+        const effectiveError =
+          snapshot.error ?? (originLocked ? originLockReasonRef.current : null);
         if (runtime?.sendMessage) {
           void runtime
             .sendMessage({
@@ -93,7 +98,8 @@ export function OffscreenApp({
               encryptionStatus: snapshot.encryptionStatus,
               connectedPeers: snapshot.connectedPeers,
               pendingJoinRequests: snapshot.pendingJoinRequests,
-              error: snapshot.error,
+              originLocked,
+              error: effectiveError,
             })
             .catch(() => {
               // Popup or service worker may be temporarily unavailable.
@@ -121,6 +127,7 @@ export function OffscreenApp({
 
       switch (message.type) {
         case "host-start": {
+          originLockReasonRef.current = null;
           void (async () => {
             const mediaStream = message.streamId
               ? await acquireTabCaptureStream(message.streamId)
@@ -163,6 +170,7 @@ export function OffscreenApp({
           return true;
         }
         case "host-stop": {
+          originLockReasonRef.current = null;
           mesh.stop();
           sendResponse({
             ok: true,
@@ -195,6 +203,7 @@ export function OffscreenApp({
           return false;
         }
         case "origin-lock": {
+          originLockReasonRef.current = message.reason;
           mesh.muteOutgoingTracks();
           sendResponse({
             ok: true,
@@ -207,6 +216,7 @@ export function OffscreenApp({
           return false;
         }
         case "panic-lock": {
+          originLockReasonRef.current = null;
           mesh.engagePanicLock();
           sendResponse({
             ok: true,
@@ -218,6 +228,7 @@ export function OffscreenApp({
           return false;
         }
         case "reset-panic-lock": {
+          originLockReasonRef.current = null;
           mesh.resetPanicLock();
           sendResponse({
             ok: true,

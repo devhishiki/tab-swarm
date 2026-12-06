@@ -36,6 +36,7 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
     sessionError,
     panicLocked,
     lastPanicSource,
+    originLocked,
     setAuthLoading,
     setAuthSigningIn,
     setAuthSession,
@@ -45,6 +46,8 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
     setEncryptionStatus,
     setPendingJoinRequests,
     setSessionError,
+    engageOriginLock,
+    clearOriginLock,
     engagePanicLock,
     resetPanicLock,
     removeJoinRequest,
@@ -70,18 +73,32 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
         connectionStatus: snapshot.connectionStatus,
         connectedPeers: snapshot.connectedPeers,
       });
-      setEncryptionStatus(snapshot.encryptionStatus);
+      setEncryptionStatus(
+        snapshot.originLocked
+          ? { ...snapshot.encryptionStatus, media: "inactive" }
+          : snapshot.encryptionStatus,
+      );
       setPendingJoinRequests(snapshot.pendingJoinRequests);
-      if (snapshot.sessionError) {
-        setSessionError(snapshot.sessionError);
-      } else if (
-        snapshot.offscreenStatus === "error" ||
-        snapshot.connectionStatus === "error"
-      ) {
-        setSessionError("Failed to start host session.");
+      if (snapshot.originLocked) {
+        engageOriginLock(
+          snapshot.sessionError ??
+            "Cross-origin or inaccessible navigation detected.",
+        );
+      } else {
+        clearOriginLock();
+        if (snapshot.sessionError) {
+          setSessionError(snapshot.sessionError);
+        } else if (
+          snapshot.offscreenStatus === "error" ||
+          snapshot.connectionStatus === "error"
+        ) {
+          setSessionError("Failed to start host session.");
+        }
       }
     },
     [
+      clearOriginLock,
+      engageOriginLock,
       engagePanicLock,
       setEncryptionStatus,
       setPendingJoinRequests,
@@ -138,14 +155,19 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
         return;
       }
       if (message.type === "origin-lock") {
-        setEncryptionStatus({ media: "inactive", dataChannel: "inactive" });
-        setSessionError(`Origin Lock engaged: ${message.reason}`);
+        engageOriginLock(message.reason);
         return;
       }
       if (message.type === "offscreen-status") {
+        const current = useExtensionStore.getState();
+        const nextOriginLocked =
+          message.status === "idle" || message.status === "locked"
+            ? false
+            : (message.originLocked ?? false) || current.originLocked;
         applySnapshot({
           panicLocked: message.status === "locked",
           lastPanicSource: null,
+          originLocked: nextOriginLocked,
           offscreenStatus: message.status,
           roomId: message.roomId,
           hostPeerId: message.hostPeerId ?? null,
@@ -156,7 +178,8 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
           },
           connectedPeers: message.connectedPeers,
           pendingJoinRequests: message.pendingJoinRequests ?? [],
-          sessionError: message.error ?? null,
+          sessionError:
+            message.error ?? (nextOriginLocked ? current.sessionError : null),
         });
       }
     };
@@ -169,12 +192,11 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
   }, [
     applySnapshot,
     clearAuth,
+    engageOriginLock,
     engagePanicLock,
     setAuthError,
     setAuthLoading,
     setAuthSession,
-    setEncryptionStatus,
-    setSessionError,
   ]);
 
   async function handleSignIn() {
@@ -248,6 +270,7 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
       );
       return;
     }
+    clearOriginLock();
     setSessionError(null);
     try {
       const sessionStore = createAuthSessionStore(
@@ -334,6 +357,7 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
       connectionStatus: "disconnected",
       connectedPeers: 0,
     });
+    clearOriginLock();
     setEncryptionStatus({ media: "inactive", dataChannel: "inactive" });
     setPendingJoinRequests([]);
   }
@@ -414,6 +438,19 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
         </div>
       )}
 
+      {originLocked && !panicLocked && (
+        <div
+          role="alert"
+          className="rounded-md border border-amber-500/40 bg-amber-950/60 px-3 py-2 text-xs text-amber-200"
+        >
+          Origin Lock engaged
+          {sessionError
+            ? `: ${sessionError}${/[.!?]$/.test(sessionError) ? "" : "."}`
+            : "."}{" "}
+          Remote input is dropped and outgoing video is muted.
+        </div>
+      )}
+
       <section className="rounded-lg border border-slate-800 bg-slate-900/70 p-3">
         <div className="flex items-center justify-between">
           <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
@@ -466,7 +503,9 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
           <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
             Host Session
           </span>
-          <span className="text-xs text-slate-400">{connectionStatus}</span>
+          <span className="text-xs text-slate-400">
+            {originLocked ? "origin-locked" : connectionStatus}
+          </span>
         </div>
 
         <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
@@ -474,7 +513,10 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
             Media: {encryptionStatus.media.toUpperCase()}
           </span>
           <span className="rounded bg-slate-800 px-2 py-0.5 text-slate-300">
-            Input: {encryptionStatus.dataChannel.toUpperCase()}
+            Input:{" "}
+            {originLocked
+              ? "LOCKED"
+              : encryptionStatus.dataChannel.toUpperCase()}
           </span>
           <span className="rounded bg-slate-800 px-2 py-0.5 text-slate-300">
             Peers: {connectedPeers}
@@ -506,7 +548,7 @@ export function PopupApp({ config: providedConfig }: PopupAppProps) {
           </button>
         )}
 
-        {sessionError && (
+        {sessionError && !originLocked && (
           <p role="alert" className="mt-2 text-xs text-rose-400">
             {sessionError}
           </p>

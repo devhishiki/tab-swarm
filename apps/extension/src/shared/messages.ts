@@ -51,6 +51,7 @@ export type ExtensionRuntimeMessage =
       encryptionStatus?: EncryptionStatus;
       connectedPeers: number;
       pendingJoinRequests?: PendingJoinRequest[];
+      originLocked?: boolean;
       error?: string | null;
     };
 

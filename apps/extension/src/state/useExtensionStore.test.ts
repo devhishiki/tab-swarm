@@ -42,5 +42,13 @@ describe("useExtensionStore", () => {
 
     store.getState().resetPanicLock();
     expect(store.getState().panicLocked).toBe(false);
+
+    store.getState().engageOriginLock("Cross-origin navigation.");
+    expect(store.getState().originLocked).toBe(true);
+    expect(store.getState().sessionError).toBe("Cross-origin navigation.");
+    expect(store.getState().encryptionStatus.media).toBe("inactive");
+
+    store.getState().clearOriginLock();
+    expect(store.getState().originLocked).toBe(false);
   });
 });
