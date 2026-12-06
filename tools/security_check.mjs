@@ -17,6 +17,14 @@ const CLI_ARGS = process.argv.slice(2);
 const STAGED_ONLY = CLI_ARGS.includes("--staged");
 const EXPLICIT_FILES = CLI_ARGS.filter((arg) => !arg.startsWith("--"));
 
+const IGNORED_DIR_NAMES = new Set([
+  "node_modules",
+  "dist",
+  "coverage",
+  ".git",
+  ".agents",
+]);
+
 const IGNORED_PREFIXES = [
   "node_modules/",
   "dist/",
@@ -140,6 +148,7 @@ function walkDir(dir) {
       continue;
     }
     if (entry.isDirectory()) {
+      if (IGNORED_DIR_NAMES.has(entry.name)) continue;
       results.push(...walkDir(full));
     } else if (entry.isFile()) {
       results.push(full);
