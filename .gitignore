@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 .venv/
 .agents/swarm/.sweep_last
+.agents/swarm/reports/
 .env
 .env.*
 !.env.example

@@ -28,6 +28,7 @@ import datetime
 import json
 import pathlib
 import re
+import subprocess
 import sys
 import time
 
@@ -40,6 +41,7 @@ SCRIPTS_DIR = (
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 import gh_rest
+import sweep_report
 CONFIG = REPO / ".agents/swarm/sweep.md"
 STATE = REPO / ".agents/swarm/.sweep_last"
 AGENTS = int(args.get("agents", 10))
@@ -53,6 +55,7 @@ RESULT = {
     "type": "object",
     "properties": {
         "filed": {"type": "array", "items": {"type": "integer"}},
+        "reopened": {"type": "array", "items": {"type": "integer"}},
         "summary": {"type": "string"},
     },
     "required": ["filed", "summary"],
@@ -180,6 +183,72 @@ How to test this app:
 {live}File each user-visible problem against the spec as one GitHub issue (`{gh_cli} issue create --title "..." --body "..." --label ux-found --label P2`) labeled `ux-found` and `P2` (`P1` only when a core task of the spec fails; at most 2 P1 from you). Something that worked before and a recent merge broke is labeled `regression` and `P1` instead, naming the commit if you can tell. Write behavior only: what you did, what you expected (cite the spec), what you saw, and the evidence (a screenshot path, the command and its output, or the request and the response); no guesses about the cause, no code. End every issue body with the line `Found by: {tag}`. Search first (`{gh_cli} issue list --state all --search "<words>" --json number,title,state`) and never file a duplicate. File at most {cap} issues. Do not change code. You have about {SECONDS // 60} minutes: file each problem as soon as you have confirmed it, stop any background process you started, and call `finish` before the time is up with {{"filed": [<issue numbers>], "summary": "<one line>"}}."""
 
 
+def filter_agent_issues(issues, tag):
+    """Return issue numbers whose body explicitly ends/contains `Found by: <tag>`."""
+    pattern = re.compile(rf"Found by:\s*{re.escape(tag)}(?![0-9A-Za-z_-])")
+    return [
+        i["number"]
+        for i in (issues or [])
+        if isinstance(i, dict)
+        and isinstance(i.get("number"), int)
+        and pattern.search(i.get("body") or "")
+    ]
+
+
+def resolve_commit_sha(repo_path):
+    """Return short SHA for origin/main (or HEAD fallback), or empty string."""
+    for ref in ("origin/main", "HEAD"):
+        try:
+            proc = subprocess.run(
+                ["git", "rev-parse", "--short", ref],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                cwd=repo_path,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return proc.stdout.strip()
+        except OSError:
+            pass
+    return ""
+
+
+def resolve_repo_slug(repo_path):
+    """Return `owner/repo` from git origin, or empty string if unavailable."""
+    try:
+        owner, repo = gh_rest.resolve_owner_repo(cwd=repo_path)
+        return f"{owner}/{repo}"
+    except Exception:
+        return ""
+
+
+def fetch_issue_metadata(issue_numbers):
+    """Best-effort fetch of issue metadata for report rendering."""
+    details = []
+    for num in sorted({n for n in issue_numbers if isinstance(n, int)}):
+        try:
+            info = gh_json(
+                "issue", "view", str(num), "--json", "number,title,state,labels,url"
+            )
+            if isinstance(info, dict):
+                details.append(info)
+        except Exception:
+            pass
+    return details
+
+
+def write_sweep_reports(report_data, *, stamp, is_skipped=False):
+    """Render and write sweep-<stamp>.html and latest.html; return repo-relative path."""
+    reports_dir = REPO / ".agents/swarm/reports"
+    stamped_path, _ = sweep_report.write_report_files(
+        report_data, reports_dir, stamp=stamp, is_skipped=is_skipped
+    )
+    try:
+        return stamped_path.relative_to(REPO).as_posix()
+    except ValueError:
+        return str(stamped_path)
+
+
 async def one(job):
     how, group, cap, tag, since, real = job
     try:
@@ -192,13 +261,14 @@ async def one(job):
     except Exception as e:  # one failed agent must not cancel the others
         try:
             mine = gh_json(
-                "issue", "list", "--state", "all", "--search", tag, "--json", "number"
+                "issue", "list", "--state", "all", "--search", tag, "--json", "number,body"
             )
         except Exception:
             mine = []
         return {
-            "filed": [i["number"] for i in mine],
+            "filed": filter_agent_issues(mine, tag),
             "summary": f"ended early: {str(e)[:120]}",
+            "_error": True,
         }
 
 
@@ -219,9 +289,35 @@ elif ready and ago < GAP_S:
     skip = f"the last sweep began {ago / 60:.0f} min ago and {ready} issues are ready (next after {GAP_S / 60:.0f} min)"
 elif left <= 0:
     skip = f"{PER_HOUR} ux-found issues were already filed in the last hour"
+report_stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+commit_sha = await asyncio.to_thread(resolve_commit_sha, REPO)
+repo_slug = await asyncio.to_thread(resolve_repo_slug, REPO)
+filed_before = PER_HOUR - left
 if skip:
+    duration_s = round(time.time() - t0, 1)
+    report_data = {
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "commit_sha": commit_sha,
+        "repo": repo_slug,
+        "duration_seconds": duration_s,
+        "minutes": round(duration_s / 60),
+        "skipped": skip,
+        "ready_count": ready,
+        "seeds_count": seeds,
+        "quota": {
+            "used": filed_before,
+            "limit": PER_HOUR,
+            "remaining": max(0, left),
+        },
+        "filed": [],
+        "reopened": [],
+        "journeys": [],
+        "issues": [],
+    }
+    report_path = write_sweep_reports(report_data, stamp=report_stamp, is_skipped=True)
     log(f"sweep skipped: {skip}")
-    print(json.dumps({"filed": [], "skipped": skip}))
+    log(f"report: {report_path}")
+    print(json.dumps({"filed": [], "skipped": skip, "report": report_path}))
 else:
     n = max(1, min(AGENTS if seeds else AFTER_SEEDS, len(groups), left))
     k = int(last.get("next", 0)) % len(groups)
@@ -234,21 +330,68 @@ else:
     )
     cap = max(1, left // n)
     stamp = time.strftime("%H%M", time.gmtime())
+    tags = [f"sweep-{stamp}-{x + 1}" for x in range(len(jobs))]
     log(
         f"sweep: {n} agents, at most {cap} new issues each ({ready} ready, {seeds} seed issues open)"
     )
     results = await parallel(
-        [(how, g, cap, f"sweep-{stamp}-{x + 1}", since, real) for x, g in enumerate(jobs)],
+        [(how, g, cap, tag, since, real) for g, tag in zip(jobs, tags)],
         one,
     )
     for g, r in zip(jobs, results):
         log(f"{g[:50]}: filed {r.get('filed')}: {str(r.get('summary'))[:100]}")
+    filed_all = sorted(
+        {i for r in results for i in r.get("filed", []) if isinstance(i, int)}
+    )
+    reopened_all = sorted(
+        {i for r in results for i in r.get("reopened", []) if isinstance(i, int)}
+    )
+    issue_details = await asyncio.to_thread(
+        fetch_issue_metadata, sorted(set(filed_all) | set(reopened_all))
+    )
+    duration_s = round(time.time() - t0, 1)
+    used_after = filed_before + len(filed_all)
+    report_data = {
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "commit_sha": commit_sha,
+        "repo": repo_slug,
+        "duration_seconds": duration_s,
+        "minutes": round(duration_s / 60),
+        "since": since,
+        "agents": n,
+        "ready_count": ready,
+        "seeds_count": seeds,
+        "quota": {
+            "used": used_after,
+            "limit": PER_HOUR,
+            "remaining": max(0, PER_HOUR - used_after),
+        },
+        "journeys": [
+            {
+                "index": idx + 1,
+                "name": g,
+                "tag": tag,
+                "filed": [i for i in r.get("filed", []) if isinstance(i, int)],
+                "reopened": [i for i in r.get("reopened", []) if isinstance(i, int)],
+                "summary": str(r.get("summary") or ""),
+                "error": bool(r.get("_error")),
+            }
+            for idx, (g, tag, r) in enumerate(zip(jobs, tags, results))
+        ],
+        "issues": issue_details,
+        "filed": filed_all,
+        "reopened": reopened_all,
+    }
+    report_path = write_sweep_reports(report_data, stamp=report_stamp)
+    log(f"report: {report_path}")
     print(
         json.dumps(
             {
-                "filed": sorted({i for r in results for i in r.get("filed", [])}),
+                "filed": filed_all,
+                "reopened": reopened_all,
                 "agents": n,
-                "minutes": round((time.time() - t0) / 60),
+                "minutes": round(duration_s / 60),
+                "report": report_path,
             }
         )
     )
