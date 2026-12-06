@@ -51,9 +51,16 @@ describe("signaling-server HTTP & Socket.io app", () => {
 
   it("responds 200 ok on GET /healthz", async () => {
     const { app } = await boot();
-    const res = await app.inject({ method: "GET", url: "/healthz" });
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ status: "ok" });
+    for (const req of [
+      { url: "/healthz" },
+      { url: "/healthz", headers: { origin: "https://example.com" } },
+      { url: "/healthz?probe=1" },
+      { url: "/healthz?probe=1", headers: { origin: "https://example.com" } },
+    ]) {
+      const res = await app.inject({ method: "GET", ...req });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ status: "ok" });
+    }
   });
 
   it("enforces exact Origin allowlisting on HTTP and Socket.io", async () => {
@@ -68,6 +75,25 @@ describe("signaling-server HTTP & Socket.io app", () => {
       },
     });
     expect(denied.statusCode).toBe(403);
+
+    const deniedWithQuery = await app.inject({
+      method: "GET",
+      url: "/api/rooms?probe=1",
+      headers: {
+        origin: OTHER_EXT_ORIGIN,
+        authorization: "Bearer admin",
+      },
+    });
+    expect(deniedWithQuery.statusCode).toBe(403);
+
+    const deniedWrongMethod = await app.inject({
+      method: "POST",
+      url: "/healthz",
+      headers: {
+        origin: OTHER_EXT_ORIGIN,
+      },
+    });
+    expect(deniedWrongMethod.statusCode).toBe(403);
 
     const allowed = await app.inject({
       method: "GET",

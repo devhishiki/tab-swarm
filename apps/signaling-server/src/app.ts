@@ -80,7 +80,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     const origin = request.headers.origin;
     if (
       origin !== undefined &&
-      request.url !== "/healthz" &&
+      request.routeOptions.url !== "/healthz" &&
       !isOriginAllowed(origin, config.allowedOrigins)
     ) {
       audit.access({
